@@ -222,12 +222,13 @@ test("the desktop rail remembers its width and keeps scoped destinations accessi
   await mockWorkspace(page);
   await page.goto(workspace + "/requests?project_id=" + secondProject);
   const navigation = page.getByRole("navigation", { name: "Workspace navigation" });
-  const width = async () => (await navigation.boundingBox())?.width ?? 0;
+  const width = () => navigation.evaluate(el => el.getBoundingClientRect().width);
   const collapse = page.getByRole("button", { name: "Collapse workspace navigation" });
   await expect(collapse).toBeVisible();
+  await expect(navigation).toBeVisible();
   const expandedWidth = await width();
   await collapse.press("Enter");
-  expect(await width()).toBeLessThan(expandedWidth);
+  await expect.poll(width).toBeLessThan(expandedWidth);
   await expect(navigation.getByRole("link", { name: "Requests" })).toHaveAttribute("aria-current", "page");
   await navigation.getByRole("link", { name: "Projects", exact: true }).press("Enter");
   await expect(page).toHaveURL(workspace + "/projects?project_id=" + secondProject);
@@ -235,7 +236,7 @@ test("the desktop rail remembers its width and keeps scoped destinations accessi
   const expand = page.getByRole("button", { name: "Expand workspace navigation" });
   await expect(expand).toBeVisible();
   await expand.press("Enter");
-  expect(await width()).toBe(expandedWidth);
+  await expect.poll(width).toBe(expandedWidth);
 });
 
 test("the compact billing workspace keeps checkout and charge receipt links scoped", async ({ page }) => {
@@ -1951,7 +1952,10 @@ test("shared profile uses the existing me response and sends edits to Craft ID",
   await expect(page.getByRole("link", { name: "Account Manager" })).toHaveAttribute("href", issuer + "/account/credentials");
   for (const path of ["/dashboard/user/settings", "/"]) {
     await page.goto(path);
-    const menu = page.getByRole("button", { name: "Account menu" });
+    const banner = page.getByRole("banner");
+    await expect(banner.getByRole("link", { name: "TokenCraft home" })).toHaveAttribute("href", "/");
+    await expect(banner.getByRole("link", { name: "Crafting Hub" })).toHaveAttribute("href", "https://craft.ing/");
+    const menu = banner.getByRole("button", { name: "Account menu" });
     await expect(menu.getByText("River", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 375, height: 800 });
     await expect(menu.getByText("River", { exact: true })).toBeHidden();
@@ -1961,4 +1965,22 @@ test("shared profile uses the existing me response and sends edits to Craft ID",
     await expect(page.getByRole("menuitem", { name: "Account Manager" })).toHaveAttribute("href", issuer + "/account/credentials");
     await page.setViewportSize({ width: 1440, height: 900 });
   }
+});
+
+test.describe("compact Craft header", () => {
+  test.use({ hasTouch: true });
+
+  test("keeps sign-in and product navigation on one row on narrow phones", async ({ page }) => {
+    await page.route("**/v1/auth/me", route => route.fulfill({ status: 401, json: {} }));
+    await page.goto("/");
+    const banner = page.getByRole("banner");
+    await expect(banner.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      expect(await banner.evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetHeight <= 55)).toBe(true);
+    }
+    await banner.getByRole("button", { name: "Main navigation" }).click();
+    await expect(page.getByRole("menuitem", { name: "Models" })).toBeVisible();
+  });
 });
