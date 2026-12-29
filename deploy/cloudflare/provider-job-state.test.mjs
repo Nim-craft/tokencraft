@@ -34,6 +34,8 @@ test("the hosted queue journal survives a new client and fences competing writes
         const storage = {
           get: (id) => rows.get(id),
           put: (id, row) => rows.set(id, row),
+          list: ({ startAfter = "", limit }) => new Map([...rows].filter(([id]) => id > startAfter)
+            .sort(([left], [right]) => (left < right ? -1 : 1)).slice(0, limit)),
           transaction: (work) => {
             const next = tail.then(() => work(storage));
             tail = next.catch(() => {});
@@ -92,6 +94,18 @@ test("the hosted queue journal survives a new client and fences competing writes
     assert.equal(chatAttempts.filter(({ status }) => status === 204).length, 100);
     assert.equal(chatAttempts.filter(({ status }) => status === 402).length, 1);
     assert.equal((await chatAllowance()).status, 402);
+    // Listing pages past the allowance row and keeps providers separate.
+    await one.save("a_request", { fingerprint: "listed" }, { create: true });
+    const listed = [];
+    let after = "";
+    do {
+      const page = await restarted.list(after, 1);
+      listed.push(...page.records);
+      after = page.next;
+    } while (after);
+    assert.deepEqual(listed, [{ id: "a_request", record: { fingerprint: "listed" } }, { id: request, record: accepted }]);
+    assert.deepEqual(await hostedQueueState(origin, "kinovi").list("", 10), { records: [] });
+    assert.equal((await fetch(new URL("/fal?limit=501", origin))).status, 400);
     const foreign = new Request(`http://${journalHost}/openrouter/${request}`);
     assert.equal((await outbound.fetch(foreign)).status, 404);
   } finally {

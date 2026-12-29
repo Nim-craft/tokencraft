@@ -11,7 +11,7 @@ use image::codecs::png::PngDecoder;
 use reqwest::{header, Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 
-use db_queries::gateway_requests::workflow_frames;
+use db_queries::{gateway_cells::{CellIdentity, ConnectorJob}, gateway_requests::workflow_frames};
 
 use super::super::{
     artifacts::{self, FetchedImage, FetchedMedia},
@@ -196,6 +196,7 @@ pub(in crate::gateway_demo) struct Connector {
     origin: Url,
     client: Client,
     authorization: header::HeaderValue,
+    cell: Option<CellIdentity>,
     receipt_lookup: bool,
     completion_webhooks: bool,
     drain_only: bool,
@@ -507,7 +508,42 @@ enum PollState {
     Failed,
 }
 
+/// One page of a connector's journal, without upstream handles or inputs.
+#[derive(Deserialize)]
+struct ListReply {
+    version: u8,
+    cell_id: String,
+    epoch: i64,
+    jobs: Vec<ListedJob>,
+    next: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListedJob {
+    request_id: String,
+    state: ListedState,
+    model: Option<String>,
+    created_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListedState {
+    Accepted,
+    Unresolved,
+    NotSent,
+}
+
+pub(super) struct JobPage {
+    pub(super) jobs: Vec<ConnectorJob>,
+    pub(super) next: Option<String>,
+}
+
 impl Connectors {
+    pub(super) fn named_digests(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.bindings.iter().map(|(name, entry)| (name.as_str(), entry.digest.as_str()))
+    }
+
     pub(super) fn load(catalog: &Catalog) -> anyhow::Result<Self> {
         let offers = catalog
             .offers
@@ -674,6 +710,7 @@ impl ConfigBinding {
             origin,
             client,
             authorization,
+            cell: super::super::cell::load()?,
             receipt_lookup: self.receipt_lookup || self.completion_webhooks,
             completion_webhooks: self.completion_webhooks,
             drain_only: self.drain_only,
@@ -769,6 +806,57 @@ impl Connector {
         }
     }
 
+    /// The connector refuses a send from an epoch older than the highest it has seen.
+    fn identify_cell(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.cell {
+            Some(cell) => request.header("x-tokencraft-cell", &cell.cell_id)
+                .header("x-tokencraft-cell-epoch", cell.epoch.to_string()),
+            None => request,
+        }
+    }
+
+    pub(super) async fn list_jobs(
+        &self, since: chrono::DateTime<chrono::Utc>, after: Option<&str>,
+    ) -> Result<JobPage, &'static str> {
+        const MAX_REPLY_BYTES: usize = 512 * 1024;
+        let cell = self.cell.as_ref().ok_or("cell_not_configured")?;
+        let mut url = self.endpoint(&["v1", "jobs"]);
+        url.query_pairs_mut().append_pair("since", &since.timestamp_millis().to_string());
+        if let Some(after) = after {
+            url.query_pairs_mut().append_pair("after", after);
+        }
+        let response = self.identify_cell(self.authorize(self.client.get(url), None))
+            .timeout(Duration::from_secs(15)).send().await.map_err(|_| "connector_unreachable")?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::CONFLICT => return Err("connector_epoch_newer"),
+            StatusCode::NOT_FOUND => return Err("connector_listing_unsupported"),
+            _ => return Err("connector_listing_failed"),
+        }
+        let body = read_body(response, MAX_REPLY_BYTES).await.map_err(|_| "connector_listing_failed")?;
+        let reply: ListReply = serde_json::from_slice(&body).map_err(|_| "connector_listing_invalid")?;
+        let valid = reply.version == VERSION && reply.cell_id == cell.cell_id && reply.epoch == cell.epoch
+            && reply.next.as_deref().is_none_or(valid_handle)
+            && reply.jobs.iter().all(|job| valid_handle(&job.request_id)
+                && job.model.as_ref().is_none_or(|model| model.len() <= 256));
+        if !valid {
+            return Err("connector_listing_invalid");
+        }
+        Ok(JobPage {
+            next: reply.next,
+            jobs: reply.jobs.into_iter().map(|job| ConnectorJob {
+                request_id: job.request_id,
+                model: job.model,
+                state: match job.state {
+                    ListedState::Accepted => "accepted",
+                    ListedState::Unresolved => "unresolved",
+                    ListedState::NotSent => "not_sent",
+                }.to_owned(),
+                created_at: job.created_at_ms.and_then(chrono::DateTime::from_timestamp_millis),
+            }).collect(),
+        })
+    }
+
     fn endpoint(&self, segments: &[&str]) -> Url {
         let mut endpoint = self.origin.clone();
         endpoint
@@ -792,7 +880,7 @@ impl Connector {
             // The connector uploads one JSONL input file before creating the supplier job.
             request = request.timeout(Duration::from_secs(10));
         }
-        let request = request
+        let request = self.identify_cell(request)
         .header("idempotency-key", request_id)
         .json(&Submit {
             version: VERSION,

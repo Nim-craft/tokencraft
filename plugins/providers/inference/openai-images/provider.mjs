@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { opendir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
+import { cellRecovery } from '../cell-recovery.mjs';
 import { fileQueueState } from '../queue-state.mjs';
 import { serviceAuthorization } from '../openrouter/service-auth.mjs';
 
@@ -220,7 +221,7 @@ function image(res, bytes, contentType, seq, usage) {
   return res.end(bytes);
 }
 
-export async function openAiImageServer({ state, encryptionKey, token, apiKey, models, editModels = [], gifModels = [],
+export async function openAiImageServer({ state, journal, encryptionKey, token, apiKey, models, editModels = [], gifModels = [],
   apiOrigin = 'https://api.openai.com' }) {
   const allowed = new Set(models);
   const allowedEdits = new Set(editModels);
@@ -237,7 +238,8 @@ export async function openAiImageServer({ state, encryptionKey, token, apiKey, m
   const key = Buffer.from(encryptionKey, 'hex');
   const base = baseUrl(apiOrigin);
   const authorize = serviceAuthorization(token);
-  const journal = await fileQueueState(state);
+  journal ??= await fileQueueState(state);
+  const cells = cellRecovery(journal, ({ status }) => status === 'not_sent' ? 'not_sent' : 'accepted');
   const active = new Set();
   let receiving = 0;
 
@@ -325,7 +327,10 @@ export async function openAiImageServer({ state, encryptionKey, token, apiKey, m
   const server = createServer({ requestTimeout: 12_000, headersTimeout: 8_000 }, async (req, res) => {
     try {
       if (!authorize(req) || req.headers['x-tokencraft-upstream-key']) return json(res, 401, { error: 'unauthorized' });
+      if (await cells.list(req, res)) return;
       if (req.method === 'POST' && req.url === '/v1/jobs') {
+        const refusal = await cells.refuse(req);
+        if (refusal) return json(res, refusal.status, { error: refusal.error });
         const id = req.headers['idempotency-key'];
         if (typeof id !== 'string' || !requestId.test(id)) return json(res, 400, { error: 'invalid image job' });
         const reply = (outcome) => json(res, 200, { version: 1, request_id: id, outcome });
@@ -349,17 +354,28 @@ export async function openAiImageServer({ state, encryptionKey, token, apiKey, m
         const replay = (record) => reply(record?.fingerprint === fingerprint
           ? { status: 'accepted', handle: id } : { status: 'uncertain' });
         const prior = await journal.load(id);
-        if (prior) return replay(prior);
+        const unsent = prior?.status === 'not_sent' && prior.fingerprint === fingerprint;
+        if (prior && !unsent) return replay(prior);
         if (active.has(id)) return reply({ status: 'uncertain' });
         if (active.size >= concurrency) return unavailable();
         active.add(id);
-        const record = { fingerprint, status: 'running' };
+        const record = { fingerprint, status: 'running', model: job.model, createdAt: Date.now() };
         try {
-          await journal.save(id, record, { create: true });
+          await journal.save(id, record, { create: !unsent });
         } catch (error) {
           active.delete(id);
           if (error.code === 'EEXIST') return replay(await journal.load(id));
           throw error;
+        }
+        const fenced = await cells.refuse(req).catch(() => ({ status: 503, error: 'cell fence unavailable' }));
+        if (fenced) {
+          // Nothing was sent. Let the current cell use this request ID.
+          try {
+            await journal.save(id, { ...record, status: 'not_sent' });
+          } finally {
+            active.delete(id);
+          }
+          return json(res, fenced.status, { error: fenced.error });
         }
         void render(id, record, mapped);
         return reply({ status: 'accepted', handle: id });
@@ -368,7 +384,8 @@ export async function openAiImageServer({ state, encryptionKey, token, apiKey, m
       const lookup = /^\/v1\/jobs\/by-request\/(req_[A-Za-z0-9]{26})$/.exec(req.url ?? '');
       if (req.method === 'GET' && lookup) {
         const [, id] = lookup;
-        if (!await journal.load(id)) return json(res, 404, { error: 'image job not found' });
+        const found = await journal.load(id);
+        if (!found || found.status === 'not_sent') return json(res, 404, { error: 'image job not found' });
         return json(res, 200, { version: 1, request_id: id, handle: id });
       }
 

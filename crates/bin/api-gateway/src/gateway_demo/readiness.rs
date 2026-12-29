@@ -1,5 +1,5 @@
 use std::{
-    sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex},
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -10,6 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+use db_queries::gateway_cells::{self, CellIdentity, Ownership};
 use enums::MemberRole;
 use serde::Serialize;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -67,8 +68,11 @@ impl Observation {
 
 pub(super) struct Readiness {
     role: ProcessRole,
+    cell: Option<CellIdentity>,
     database: Observation,
     schema: Observation,
+    ownership: Observation,
+    recovering: AtomicBool,
     queue: Observation,
     provider: Option<Observation>,
     provider_tasks: AtomicUsize,
@@ -95,11 +99,16 @@ impl Shutdown {
 }
 
 impl Readiness {
-    pub(super) fn new(role: ProcessRole, provider_enabled: bool, artifact_backend: &'static str) -> Self {
+    pub(super) fn with_cell(
+        cell: Option<CellIdentity>, role: ProcessRole, provider_enabled: bool, artifact_backend: &'static str,
+    ) -> Self {
         Self {
             role,
+            cell,
             database: Observation::new(),
             schema: Observation::new(),
+            ownership: Observation::new(),
+            recovering: AtomicBool::new(false),
             queue: Observation::new(),
             provider: provider_enabled.then(Observation::new),
             provider_tasks: AtomicUsize::new(0),
@@ -107,6 +116,15 @@ impl Readiness {
             artifact_backend,
             shutdown: Shutdown::default(),
         }
+    }
+
+    pub(super) fn cell(&self) -> Option<&CellIdentity> {
+        self.cell.as_ref()
+    }
+
+    /// The cell belongs to this process, and its provider work is being reconciled.
+    pub(super) fn recovering(&self) -> bool {
+        self.database_schema_ready() && self.recovering.load(Ordering::Relaxed)
     }
 
     pub(super) fn role(&self) -> ProcessRole {
@@ -138,7 +156,7 @@ impl Readiness {
     }
 
     pub(super) fn database_schema_ready(&self) -> bool {
-        self.database.status() == CheckStatus::Ready && self.schema.status() == CheckStatus::Ready
+        [&self.database, &self.schema, &self.ownership].iter().all(|check| check.status() == CheckStatus::Ready)
     }
 
     pub(super) fn shutdown(&self) -> Shutdown {
@@ -150,6 +168,11 @@ impl Readiness {
     }
 
     pub(super) fn accepts_work(&self) -> bool {
+        self.accepts_provider_reads() && !self.recovering()
+    }
+
+    /// Status and receipt lookups continue while a recovering cell sends nothing.
+    pub(super) fn accepts_provider_reads(&self) -> bool {
         !self.shutdown.stop.is_cancelled() && self.database_schema_ready()
     }
 
@@ -163,7 +186,7 @@ impl Readiness {
 
     pub(super) async fn work_tick(&self, timer: &mut tokio::time::Interval) -> bool {
         while self.tick_until_shutdown(timer).await {
-            if self.database_schema_ready() {
+            if self.database_schema_ready() && !self.recovering() {
                 return true;
             }
         }
@@ -190,7 +213,18 @@ impl Readiness {
                 self.database.record(true);
                 let current =
                     tokio::time::timeout(DB_TIMEOUT, db::migrations_current(&mut conn)).await;
-                self.schema.record(matches!(current, Ok(Ok(true))));
+                let current = matches!(current, Ok(Ok(true)));
+                self.schema.record(current);
+                if !current {
+                    self.ownership.record(false);
+                    continue;
+                }
+                let owner = tokio::time::timeout(
+                    DB_TIMEOUT, gateway_cells::ownership(&mut conn, self.cell.as_ref()),
+                ).await;
+                // Publish the mode before ownership so a new process cannot start work early.
+                self.recovering.store(!matches!(owner, Ok(Ok(Ownership::Active))), Ordering::Relaxed);
+                self.ownership.record(matches!(owner, Ok(Ok(Ownership::Active | Ownership::Recovering))));
             }
         });
     }
@@ -211,9 +245,14 @@ impl Readiness {
     }
 
     pub(super) fn snapshot(&self, require_artifact_storage: bool) -> SetupChecks {
-        let database = self.database.status();
+        // A process with another epoch must not serve this database.
+        let database = match self.ownership.status() {
+            CheckStatus::Ready => self.database.status(),
+            unavailable => unavailable,
+        };
         let migrations = self.schema.status();
-        let worker = self.worker_status(&self.queue);
+        // Recovery idles the request queue on purpose. Reads stay available.
+        let worker = if self.recovering() { CheckStatus::Ready } else { self.worker_status(&self.queue) };
         let provider_worker = self
             .provider
             .as_ref()
@@ -317,9 +356,10 @@ mod tests {
     use super::*;
 
     fn initialized(role: ProcessRole, backend: &'static str) -> Readiness {
-        let readiness = Readiness::new(role, true, backend);
+        let readiness = Readiness::with_cell(None, role, true, backend);
         readiness.database.record(true);
         readiness.schema.record(true);
+        readiness.ownership.record(true);
         readiness.queue_observed(true);
         readiness.provider_observed(true);
         readiness.artifact_observed(true);
@@ -354,10 +394,12 @@ mod tests {
 
     #[test]
     fn background_work_requires_database_and_schema_checks() {
-        let readiness = Readiness::new(ProcessRole::Worker, true, "s3");
+        let readiness = Readiness::with_cell(None, ProcessRole::Worker, true, "s3");
         assert!(!readiness.database_schema_ready());
         readiness.database.record(true);
         readiness.schema.record(true);
+        assert!(!readiness.database_schema_ready());
+        readiness.ownership.record(true);
         readiness.artifact_observed(false);
         assert!(readiness.database_schema_ready());
         readiness.schema.record(false);
@@ -365,6 +407,20 @@ mod tests {
         readiness.schema.record(true);
         readiness.database.record(false);
         assert!(!readiness.database_schema_ready());
+    }
+
+    #[test]
+    fn recovery_allows_provider_reads_and_blocks_new_work() {
+        let readiness = initialized(ProcessRole::Combined, "s3");
+        assert!(readiness.accepts_work());
+        readiness.recovering.store(true, Ordering::Relaxed);
+        readiness.queue_observed(false);
+        assert!(!readiness.accepts_work());
+        assert!(readiness.accepts_provider_reads() && readiness.traffic_ready());
+
+        readiness.ownership.record(false);
+        assert!(!readiness.accepts_provider_reads() && !readiness.traffic_ready());
+        assert!(matches!(readiness.snapshot(true).database, CheckStatus::Unavailable));
     }
 
     #[tokio::test]

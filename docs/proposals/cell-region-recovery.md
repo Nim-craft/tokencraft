@@ -1,6 +1,15 @@
 # Recover a cell in another region within 5 minutes
 
-**Status:** proposal, not implemented. Drafted December 29, 2026.
+**Status:** partly implemented. Drafted December 29, 2026.
+
+An operator can [recover a cell on a standby](../deployment.md#recover-a-cell-on-a-standby). That covers ownership and epochs, recovery mode, connector fencing and job listing, reconciliation, the operator commands, and the two-database CI drill.
+
+Still open:
+
+- Synchronous records in a second region. Acknowledged requests can still be lost with asynchronous replication.
+- The external lease, failure detection, and automatic promotion.
+- Shared job state for OpenAI Images, OpenAI Batch, Exa, and compute connectors, which use local files or SQLite.
+- Epoch checks for chat endpoints, a recovery region for the Cloudflare deployment, artifact replication, and the staging drill.
 
 ## What
 Let a TokenCraft cell recover automatically in a second region when its home region fails. The recovered cell keeps its cell ID and must not lose an acknowledged request or send the same provider job twice. v1 supports the PlanetScale and Cloudflare deployment and covers every provider plugin.
@@ -13,7 +22,7 @@ Let a TokenCraft cell recover automatically in a second region when its home reg
 Out of scope: two active regions for one cell, moving organizations between cells, and data residency rules.
 
 ## Why
-The [design page](../../frontend/public/design/index.html) describes region recovery as fence, promote, recover, reconcile and resume, and marks the recovery cell as planned. Today:
+The [design page](../../frontend/public/design/index.html) describes region recovery as fence, promote, recover, reconcile and resume, and marks the recovery cell as planned. Before this work:
 
 - A cut-off primary still passes the writable-database check, so two copies could send work.
 - [`admin-cli admissions pause`](../deployment.md#pause-new-admissions-in-a-cell) is stored in the database that may be unreachable, and it does not stop queued work from being sent.

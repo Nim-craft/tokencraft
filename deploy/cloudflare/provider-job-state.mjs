@@ -9,7 +9,15 @@ const budgetKey = "fal:submission-attempts";
 export class ProviderStateOutbound extends WorkerEntrypoint {
   fetch(request) {
     const url = new URL(request.url);
-    if (url.origin !== `http://${journalHost}` || url.search) return reply(404);
+    if (url.origin !== `http://${journalHost}`) return reply(404);
+    const listing = /^\/(fal|fal-artcraft|kinovi)$/.exec(url.pathname);
+    if (listing && request.method === "GET") {
+      const after = url.searchParams.get("after") ?? "";
+      const limit = Number(url.searchParams.get("limit"));
+      if (!/^[A-Za-z0-9_-]{0,128}$/.test(after) || !Number.isInteger(limit) || limit < 1 || limit > 500) return reply(400);
+      return this.env.PROVIDER_JOB_STATE.getByName(listing[1]).list(after, limit);
+    }
+    if (url.search) return reply(404);
     if (url.pathname === "/fal/budget/reserve" && request.method === "POST") {
       return this.env.PROVIDER_JOB_STATE.getByName("fal").reserve();
     }
@@ -36,6 +44,15 @@ export class ProviderJobState extends DurableObject {
       return true;
     });
     return reply(reserved ? 204 : 402);
+  }
+
+  // Return records in ID order. `next` is the last ID read when more remain.
+  async list(after, limit) {
+    // Read one extra job plus the submission allowance, which shares this storage.
+    const stored = await this.ctx.storage.list({ ...(after && { startAfter: after }), limit: limit + 2 });
+    const jobs = [...stored].filter(([id]) => id !== budgetKey);
+    const records = jobs.slice(0, limit).map(([id, row]) => ({ id, record: JSON.parse(row.body) }));
+    return reply(200, undefined, JSON.stringify({ records, ...(jobs.length > limit && { next: records.at(-1).id }) }));
   }
 
   async record(id, request) {

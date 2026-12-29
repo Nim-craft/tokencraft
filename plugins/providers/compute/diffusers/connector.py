@@ -11,7 +11,7 @@ import re
 import signal
 
 from contract import MediaError
-from queue_store import Capacity, Conflict, Store
+from queue_store import Capacity, Conflict, StaleCell, Store
 from server import Handler as MediaHandler, IDENTIFIER, REQUEST_LIMIT, Server, Worker, json_object, positive, valid
 
 from pipelines import Diffusers, Profile
@@ -64,17 +64,21 @@ class Handler(MediaHandler):
             request_id = data["request_id"]
             if not valid(IDENTIFIER, request_id) or request_id != self.headers.get("Idempotency-Key"):
                 raise MediaError("Idempotency-Key must match request_id")
+            cell = self.cell()
         except (ValueError, RecursionError):
             self.reply(400, {"error": "invalid model submission"})
             return
 
         try:
             self.server.worker.engine.profile.validate_input(data["model"], data["input"])
-            handle = self.server.store.submit(request_id, data, source_free=True)
+            handle = self.server.store.submit(request_id, data, source_free=True, cell=cell)
         except (MediaError, UnicodeError):
             outcome = {"status": "rejected"}
         except Capacity:
             outcome = {"status": "unavailable", "retry_after_ms": 5000}
+        except StaleCell as error:
+            self.reply(409, {"error": str(error)})
+            return
         except Conflict:
             self.reply(409, {"error": "request ID already belongs to another submission"})
             return

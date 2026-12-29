@@ -21,7 +21,7 @@ pub async fn binding_dependencies(
                     CASE
                       WHEN r.uncertain_at IS NULL AND r.dispatched_at IS NULL
                            AND p.request_payload IS NOT NULL
-                           AND LEAST(r.created_at, r.dispatch_after) > now() - interval '15 minutes'
+                           AND LEAST(r.created_at, r.dispatch_after) > gateway_queue_cutoff(now())
                         THEN 'queued'
                       WHEN r.uncertain_at IS NULL AND r.dispatched_at IS NOT NULL
                         THEN 'in_flight'
@@ -45,7 +45,7 @@ pub async fn binding_dependencies(
                         THEN 'recheck_window'
                       WHEN r.adapter = 'connector_queue' AND r.content_removed_at IS NULL
                            AND r.uncertain_at IS NOT NULL AND p.upstream_handle IS NULL
-                           AND r.dispatched_at > now() - interval '15 minutes'
+                           AND r.dispatched_at > gateway_queue_cutoff(now())
                            AND p.error_code IN ('connector_submission_unconfirmed', 'submission_interrupted')
                            AND (p.connector_recovery_enabled OR EXISTS (
                              SELECT 1 FROM gateway_connector_completions completion

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { cellRecovery } from '../cell-recovery.mjs';
 import { fileQueueState } from '../queue-state.mjs';
 import { serviceAuthorization } from '../openrouter/service-auth.mjs';
 
@@ -92,21 +93,24 @@ function send(response, status, body) {
 }
 
 export async function openAiBatchServer({
-  state, token, apiKey, models, apiOrigin = 'https://api.openai.com',
+  state, journal, token, apiKey, models, apiOrigin = 'https://api.openai.com',
 }) {
   const allowed = new Set(models);
   if (!allowed.size || [...allowed].some((model) => !modelId.test(model))) throw new Error('configure exact OpenAI Batch model IDs');
   if (!apiKey?.trim() || /[\r\n]/.test(apiKey)) throw new Error('configure the OpenAI Batch credential');
   const base = origin(apiOrigin);
   const authorize = serviceAuthorization(token);
-  const { load, save } = await fileQueueState(state);
+  journal ??= await fileQueueState(state);
+  const { load, save } = journal;
+  const cells = cellRecovery(journal, (record) => record.batch ? 'accepted'
+    : ['rejected', 'not_sent'].includes(record.status) ? 'not_sent' : 'unresolved');
 
   const call = (path, init) => fetch(new URL(path, base), {
     ...init, redirect: 'error', signal: AbortSignal.timeout(4_000),
     headers: { authorization: `Bearer ${apiKey}`, ...init?.headers },
   });
 
-  async function submit(job, rows) {
+  async function submit(job, rows, refuse) {
     const id = job.request_id;
     const data = rows.map((row) => JSON.stringify({
       custom_id: row.custom_id, method: 'POST', url: endpoint,
@@ -114,7 +118,7 @@ export async function openAiBatchServer({
         max_completion_tokens: row.max_output_tokens, store: false },
     })).join('\n') + '\n';
     const fingerprint = createHash('sha256').update(data).digest('hex');
-    const intent = { id, model: job.model, fingerprint, rows: rows.map((row) => row.custom_id) };
+    const intent = { id, model: job.model, fingerprint, rows: rows.map((row) => row.custom_id), createdAt: Date.now() };
     try {
       // Claim before any supplier operation. The filesystem journal survives process
       // restarts and creation of the same intent only succeeds in a single replica.
@@ -122,10 +126,20 @@ export async function openAiBatchServer({
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const prior = await load(id);
-      return prior?.fingerprint === fingerprint && prior.model === job.model
-        ? prior.batch ? { status: 'accepted', handle: id } : { status: prior.status ?? 'uncertain' }
-        : { status: 'uncertain' };
+      const same = prior?.fingerprint === fingerprint && prior.model === job.model;
+      if (!same || prior.status !== 'not_sent') {
+        return same ? prior.batch ? { status: 'accepted', handle: id } : { status: prior.status ?? 'uncertain' }
+          : { status: 'uncertain' };
+      }
+      await save(id, intent);
     }
+    const unsent = async (refusal) => {
+      // No batch was created. Let the current cell use this request ID.
+      await save(id, { ...intent, status: 'not_sent' });
+      return { refusal };
+    };
+    const refusal = await refuse();
+    if (refusal) return unsent(refusal);
 
     const form = new FormData();
     form.set('purpose', 'batch');
@@ -142,6 +156,8 @@ export async function openAiBatchServer({
     }
     const staged = { ...intent, file: uploaded.id };
     await save(id, staged);
+    const fenced = await refuse();
+    if (fenced) return unsent(fenced);
     const response = await call('/v1/batches', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -206,11 +222,16 @@ export async function openAiBatchServer({
       if (!authorize(request) || request.headers['x-tokencraft-upstream-key']) {
         return send(response, 401, { error: 'unauthorized' });
       }
+      if (await cells.list(request, response)) return;
       if (request.method === 'POST' && request.url === '/v1/jobs') {
+        const refuse = () => cells.refuse(request);
+        const refusal = await refuse();
+        if (refusal) return send(response, refusal.status, { error: refusal.error });
         const job = JSON.parse(await readText(request, 1024 * 1024));
         const rows = jobPayload(job, allowed, request.headers['idempotency-key']);
         if (!rows) return send(response, 400, { error: 'invalid batch submission' });
-        const outcome = await submit(job, rows).catch(() => ({ status: 'uncertain' }));
+        const outcome = await submit(job, rows, refuse).catch(() => ({ status: 'uncertain' }));
+        if (outcome.refusal) return send(response, outcome.refusal.status, { error: outcome.refusal.error });
         return send(response, 200, { version: 1, request_id: job.request_id, outcome });
       }
 

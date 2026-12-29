@@ -228,7 +228,7 @@ pub async fn expire_provider_work(tx: &mut Transaction<'_, Postgres>) -> sqlx::R
              END AS action
            FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
            CROSS JOIN LATERAL (SELECT
-               least(r.created_at, r.dispatch_after) <= statement_timestamp() - interval '15 minutes' AS expired
+               least(r.created_at, r.dispatch_after) <= gateway_queue_cutoff(statement_timestamp()) AS expired
            ) queue
            WHERE r.id = ANY($1::text[]) AND (
              r.canceled_at IS NOT NULL OR (

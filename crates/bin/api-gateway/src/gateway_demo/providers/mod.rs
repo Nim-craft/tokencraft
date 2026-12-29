@@ -2,6 +2,7 @@ mod audio_format;
 pub(super) mod animated_gif;
 pub(super) mod binding_check;
 pub(super) mod preflight;
+mod cell_recovery;
 pub(crate) mod completion;
 pub(super) mod connector;
 mod mesh_format;
@@ -57,6 +58,7 @@ pub struct ProviderRuntime {
     pub(super) shared_wallet: bool,
     local_chat: ChatBindings,
     connectors: Connectors,
+    cell: Option<db_queries::gateway_cells::CellIdentity>,
     pub(super) streams: Arc<Semaphore>,
     pub(super) stream_batch_reads: Arc<Semaphore>,
     pub(super) buffered_chat_reads: Arc<Semaphore>,
@@ -98,6 +100,7 @@ impl ProviderRuntime {
             shared_wallet: false,
             local_chat,
             connectors,
+            cell: super::cell::load()?,
             streams: Arc::new(Semaphore::new(MAX_SSE_READERS)),
             stream_batch_reads: Arc::new(Semaphore::new(super::read_capacity::MAX_CHAT_READS_PER_STYLE)),
             buffered_chat_reads: Arc::new(Semaphore::new(super::read_capacity::MAX_CHAT_READS_PER_STYLE)),
@@ -385,6 +388,7 @@ pub(super) fn spawn(
             }
         });
     }
+    readiness.tasks().spawn(cell_recovery::run(pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness)));
     readiness.tasks().spawn(worker::run(pool, runtime, catalog, readiness));
 }
 
@@ -487,6 +491,7 @@ async fn dispatch(
         organization: policies.organization.revision,
         project: policies.project.revision,
         alternate_estimated_usd_nanos,
+        cell: runtime.cell.as_ref(),
         credential_model: if run.credential_version.is_some() {
             recorded_offer(runtime, catalog, &run).map(|offer| super::catalog::public_model_id(&offer.model))
         } else { None },

@@ -16,3 +16,6 @@ tokio.workspace = true
 anyhow.workspace = true
 config.workspace = true
 db.workspace = true
+db_queries.workspace = true
+chrono.workspace = true
+serde_json.workspace = true

@@ -709,6 +709,26 @@ The gateway checks the original binding when the submission response is lost, th
 
 The fal and Kinovi example bindings enable receipt lookup. Upgrade the connector and gateway binaries before adding the field to an existing configuration. Adding it preserves the binding identity, so the worker can recover eligible jobs already dispatched to that binding.
 
+## Refuse an older cell and list jobs
+
+A gateway with a configured cell sends `X-TokenCraft-Cell` and `X-TokenCraft-Cell-Epoch` on every submission. Store the highest epoch for each cell beside the job records and return `409` for a lower one. Check it before saving the submit intent and again before calling the supplier. If the second check fails, record that nothing was sent so that the current cell can use the request ID.
+
+Recovery calls `GET /v1/jobs?since=1798581195000&after=req_example` with the same headers. Raise the stored epoch first, then return jobs created since that Unix time in milliseconds, ordered by request ID.
+
+```json
+{
+  "version": 1,
+  "cell_id": "studio",
+  "epoch": 2,
+  "jobs": [
+    {"request_id": "req_example", "state": "accepted", "model": "fal-ai/flux/dev", "created_at_ms": 1798581195000}
+  ],
+  "next": "req_example"
+}
+```
+
+Use `accepted` for a job with a handle, `unresolved` when the supplier may have received it, and `not_sent` when it did not. Return `next` only when more jobs remain. Include jobs with no recorded creation time. The bundled fal, Kinovi, OpenAI Images, OpenAI Batch, Exa, Diffusers, and media connectors implement both parts. [Recover a cell on a standby](deployment.md#recover-a-cell-on-a-standby)
+
 ## Supplier billing evidence contract
 
 For new and updated adapters, declare billing capability by binding and operation. Support the evidence the supplier exposes through execution responses, terminal stream events, verified callbacks, receipt lookups, metered quantities, or aggregate billing reports. Declare unavailable evidence explicitly. Preserve both the connector handle and the supplier billing ID when they differ. Use the original attempt and paying account for lookups and carry the source, native units, exact amount, and report or event reference through normalization.

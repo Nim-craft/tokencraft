@@ -79,7 +79,8 @@ SUPPORT_FILES = (
     "deploy/postgres/grant-example-connector.sql", "deploy/postgres/purge-craft-identity.sql",
     "deploy/haproxy/cell-api.cfg", "deploy/haproxy/organization-router.cfg",
     "deploy/autoscaling/collect.py", "deploy/autoscaling/controller.py", "deploy/autoscaling/signals.sql",
-    "plugins/providers/README.md", f"{INFERENCE}/README.md", f"{INFERENCE}/artifact-links.mjs", f"{INFERENCE}/queue-state.mjs",
+    "plugins/providers/README.md", f"{INFERENCE}/README.md", f"{INFERENCE}/artifact-links.mjs", f"{INFERENCE}/cell-recovery.mjs",
+    f"{INFERENCE}/queue-state.mjs",
     *(f"{INFERENCE}/exa-search/{name}" for name in (
         "LICENSE", "README.md", "bindings.example.json", "catalog.example.json",
         "fetch.bindings.example.json", "fetch.catalog.example.json",

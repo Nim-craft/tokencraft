@@ -13,6 +13,7 @@ Start a PostgreSQL server and the connector services for the offers you intend t
 | `TOKENCRAFT_CONNECTORS` | Path to queue connector bindings if the catalog contains queue offers |
 | `TOKENCRAFT_LOCAL_CHAT_BINDINGS` | Path to chat bindings if the catalog contains compatible chat offers |
 | `TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS` | Set to `true` to disable BYOK and the Workflows API and console. Restart each API replica to apply the setting. Defaults to enabled features in local gateway runs. |
+| `TOKENCRAFT_CELL_ID`, `TOKENCRAFT_CELL_EPOCH` | Set both on every API and worker after naming the cell. They must match the database. [Recover a cell on a standby](#recover-a-cell-on-a-standby) |
 | Binding token | The environment variable named by each binding |
 | `TOKENCRAFT_DEMO_ARTIFACT_DIR` | Persistent local artifact directory for a single-host media setup |
 
@@ -72,6 +73,8 @@ Migration 0199 requires a coordinated cutover so all processes use the same stor
 Migration 0203 requires a coordinated cutover because earlier API builds do not enforce credential network restrictions. Apply the migration and refresh runtime grants after draining the old fleet. Verify each API replica's source detection before administrators enable a network allowlist. Existing organizations start with the network policy disabled. [Organization key network policy](api-schema.md#restrict-api-credentials-by-network)
 
 Migration 0209 updates the PostgreSQL entity ID generator to issue timestamped Craft IDs. It replaces the generator in place and changes three column defaults. It can overlap schema-205 or newer gateways when every intervening migration supports the deployed build. Existing rows, foreign keys, and stored object paths keep their original values. Apply with the migration owner's CLI, refresh runtime grants, and deploy the matching gateway and console to complete the switch for application-issued IDs.
+
+Migration 0216 adds cell ownership and requires a coordinated cutover because earlier gateways do not check it before sending work. Drain and stop the old API and worker processes, apply the migration, and refresh the runtime grants before starting the updated fleet. The cell stays unnamed and behaves as before until you name it. [Recover a cell on a standby](#recover-a-cell-on-a-standby)
 
 ### Check the database before rollout
 
@@ -852,6 +855,8 @@ backend cell-studio from organization_router_http
 
 Validate with `haproxy -c -f deploy/haproxy/organization-router.cfg -f backends.cfg` and run with `haproxy -db -f deploy/haproxy/organization-router.cfg -f backends.cfg` under the platform service manager. Use the private router's `GET /_tokencraft/router-ready` to check its listener and the cell readiness endpoints to check each destination. Probe a scoped API read through each configured route before sending traffic. If a cell is unavailable, its requests return a retryable `503`. Configure upstream ingress to preserve streams and avoid automatic submission retries. Clients retry against the same hostname with the same intent and idempotency key.
 
+A cell recovered on a standby keeps its ID, so its placements stay the same. Point its backend at the recovered ingress. [Recover a cell on a standby](#recover-a-cell-on-a-standby)
+
 Placement maps are for assigning organizations to cells that already own their data. Moving an existing organization requires transferring its durable state and fencing the old writer and workers before updating the route.
 
 From the checkout, run the disposable two-cell smoke check with HAProxy and PostgreSQL 17 on the path.
@@ -876,3 +881,48 @@ The public API keeps its existing project keys. TokenCraft's own MCP clients,
 authorization endpoints and sessions are unchanged. Deploy the gateway and
 Worker together before enabling the binding in Craft MCP. Leave
 `TOKENCRAFT_CRAFT_MCP_SPEND` unset until Wallet settlement is enabled.
+
+## Recover a cell on a standby
+
+Use this procedure when a cell loses its database writer or region and you have a PostgreSQL standby. An operator starts it. TokenCraft does not detect the failure, promote PostgreSQL, or move ingress for you.
+
+Each promotion raises the cell's epoch. A process with an older epoch cannot start against the recovered database, and connectors refuse its sends. An old copy that cannot reach the shared connector state is not fenced by the epoch, so isolate it first.
+
+### Prepare the cell
+
+1. Stop every API and worker process. With the migration owner's `DATABASE_URL`, run `admin-cli cell init CELL_ID`.
+2. Start the fleet with `TOKENCRAFT_CELL_ID` set to that ID and `TOKENCRAFT_CELL_EPOCH=1`. A gateway refuses to start if either value differs from the database.
+3. Keep the payload key, session secret, provider credential key, service tokens, catalog, and bindings available in the recovery region. Use the same connector origins in both regions, because the origin is part of the binding identity.
+4. Keep connector job state in storage that both regions can use. The default file state survives only if its directory does. Set `TOKENCRAFT_CELL_ID` on a connector to refuse callers that send no cell identity.
+5. Replicate artifact storage, or confirm that the recovery region can read the original bucket.
+
+Asynchronous replication can lose acknowledged requests. A retry of a lost request receives a new ID and can pay for the job again. Recovery reports those jobs when the connector knows them.
+
+### Recover
+
+1. Stop the old API, workers, and database, or cut their network access. Revoke the credentials of direct chat endpoints, which cannot check the epoch.
+2. Promote the PostgreSQL standby.
+3. Enter recovery mode with a higher epoch. Use the earliest time the outage could have started.
+
+   ```sh
+   admin-cli cell promote --cell CELL_ID --epoch 2 \
+     --outage-started-at 2026-12-29T08:00:00Z --old-writer-fenced
+   ```
+
+4. Start the recovery API and workers with `TOKENCRAFT_CELL_EPOCH=2`, then move ingress. Reads, receipt replays, provider polling, and receipt lookups work. New submissions return `503 admissions_paused`. Sends, workflow steps, webhooks, and cleanup wait.
+5. Run `admin-cli cell reconcile` until every connector is `completed`. The report lists:
+   - `polling`: accepted jobs that keep running.
+   - `sendable`: queued jobs that are safe to send. The connector returns the original job if it already has the request ID.
+   - `held`: requests that stay awaiting reconciliation. This includes all unfinished chat, work that another connector may own, and work for a connector that was not listed.
+   - `orphans`: connector jobs that the recovered database does not know. Review these for lost requests and charges.
+6. Run `admin-cli cell activate`. If a connector cannot be listed, add `--override REASON`. The reason is recorded, and that connector's unfinished work is held.
+
+Time between the outage and activation does not count against the 15-minute queue, polling, and receipt lookup windows. Workflow deadlines are not extended.
+
+Key revocations, content deletions, budget changes, and credit movements can also be missing after asynchronous replication. Compare them with your own records before activating. To return to the original region, rebuild its database as a standby and repeat the procedure with the next epoch.
+
+Rehearse with PostgreSQL 17 and Node.js 22 on the path. The drill uses two databases, keeps the old worker running, and counts supplier calls.
+
+```sh
+python3 -B scripts/smoke_cell_recovery.py target/debug/api-gateway target/debug/admin-cli
+```

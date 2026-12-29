@@ -124,6 +124,8 @@ export function renderHostedConfig({ image, revision, gatewayRevision = revision
       TOKENCRAFT_CRAFT_IDENTITY_VPC_SERVICE_ID: identityService,
       TOKENCRAFT_ARTCRAFT_PORTAL_URL: portal?.href,
       TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS: disableByokAndWorkflows ? "true" : undefined,
+      TOKENCRAFT_CELL_ID: env.TOKENCRAFT_CELL_ID || undefined,
+      TOKENCRAFT_CELL_EPOCH: env.TOKENCRAFT_CELL_EPOCH || undefined,
       TOKENCRAFT_MCP_CLIENTS: JSON.stringify(mcpClients),
       TOKENCRAFT_STORAGE_CRAFT_ORIGIN: env.TOKENCRAFT_STORAGE_CRAFT_ORIGIN || undefined,
       TOKENCRAFT_CRAFT_WALLET_VPC_SERVICE_ID: walletServiceId ?? "",

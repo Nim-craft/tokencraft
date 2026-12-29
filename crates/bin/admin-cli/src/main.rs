@@ -6,6 +6,8 @@ use db::SchemaState;
 
 const ADMISSIONS_USAGE: &str = "Usage: admin-cli admissions <pause|resume|status [--expect open|paused]>";
 
+mod cell;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -131,9 +133,11 @@ async fn main() -> Result<()> {
                 ensure!(state == expected, "expected admissions to be {expected}, observed {state}");
             }
         }
+        "cell" => cell::run(&connect(&cfg).await?, &args.collect::<Vec<_>>()).await?,
         "" | "help" | "-h" | "--help" => {
             eprintln!(
-                "admin-cli <command>\n  --version        show the version and source revision\n  migrate [--pause-admissions]  apply pending migrations and optionally pause admissions\n  schema-status    inspect the database migration ledger without changing it\n  initialize-demo  initialize an empty demo or verify its existing schema\n  db-info          show db name, reachability, table count\n  admissions       inspect or change the cell admission state\n  staff <grant|revoke> USER_ID  manage instance operator access\n{ADMISSIONS_USAGE}"
+                "admin-cli <command>\n  --version        show the version and source revision\n  migrate [--pause-admissions]  apply pending migrations and optionally pause admissions\n  schema-status    inspect the database migration ledger without changing it\n  initialize-demo  initialize an empty demo or verify its existing schema\n  db-info          show db name, reachability, table count\n  admissions       inspect or change the cell admission state\n  cell             recover the cell in another region\n  staff <grant|revoke> USER_ID  manage instance operator access\n{ADMISSIONS_USAGE}\n{}",
+                cell::USAGE
             );
         }
         other => bail!("unknown command: {other} (try `help`)"),

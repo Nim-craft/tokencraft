@@ -17,18 +17,22 @@ import sqlite3
 import tempfile
 from threading import BoundedSemaphore, Event, Thread
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from contract import MediaError, Registry, validate_request
 from delivery import Delivery
 from documents import Documents
 from engine import Engine, Limits
 from meshes import Meshes
-from queue_store import Capacity, Conflict, Store
+from queue_store import Capacity, Conflict, StaleCell, Store
 from speech import Speech
 from studio import Studio
 
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
+CELL = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+EPOCH = re.compile(r"[1-9][0-9]{0,15}")
+JOB_PAGE = 500
 SLOT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 REQUEST_LIMIT = 16 * 1024
@@ -177,6 +181,38 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def cell(self) -> tuple[str, int] | None:
+        """Read the sending cell and its epoch. A connector pinned to a cell requires them."""
+        required = os.environ.get("TOKENCRAFT_CELL_ID")
+        name, epoch = self.headers.get("X-TokenCraft-Cell"), self.headers.get("X-TokenCraft-Cell-Epoch")
+        if name is None and epoch is None and not required:
+            return None
+        if not valid(CELL, name) or not valid(EPOCH, epoch) or (required and name != required):
+            raise MediaError("invalid or unexpected cell identity")
+        return name, int(epoch)
+
+    def list_jobs(self, query: str):
+        try:
+            cell = self.cell()
+            fields = {name: values[-1] for name, values in parse_qs(query).items()}
+            since, after = fields.get("since", ""), fields.get("after", "")
+            if cell is None or not re.fullmatch(r"[0-9]{1,15}", since) or (after and not valid(IDENTIFIER, after)):
+                raise MediaError("invalid job listing")
+            rows = self.server.store.jobs(cell, int(since) // 1000, after, JOB_PAGE)
+        except StaleCell as error:
+            self.reply(409, {"error": str(error)})
+            return
+        except MediaError as error:
+            self.reply(400, {"error": str(error)})
+            return
+        self.reply(200, {
+            "version": 1, "cell_id": cell[0], "epoch": cell[1],
+            "jobs": [{"request_id": row["id"], "state": "accepted" if row["handle"] else "not_sent",
+                      "model": json.loads(row["payload"]).get("model") if row["payload"] else None,
+                      "created_at_ms": row["created_at"] * 1000} for row in rows],
+            "next": rows[-1]["id"] if len(rows) == JOB_PAGE else None,
+        })
+
     def length(self, maximum: int) -> int:
         values = self.headers.get_all("Content-Length", [])
         if len(values) != 1 or self.headers.get("Transfer-Encoding"):
@@ -195,6 +231,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/tools":
             self.reply(200, self.server.worker.engine.registry.manifest)
+            return
+        target = urlsplit(self.path)
+        if target.path == "/v1/jobs":
+            self.list_jobs(target.query)
             return
         parts = self.path.split("/")
         if len(parts) == 5 and parts[1:4] == ["v1", "jobs", "by-request"] and valid(IDENTIFIER, parts[4]):
@@ -296,8 +336,8 @@ class Handler(BaseHTTPRequestHandler):
                 data, self.headers.get("Idempotency-Key"), self.server.worker.engine.limits.input_bytes,
                 self.server.worker.engine.registry,
             )
-            handle = self.server.store.submit(request_id, data)
-        except Conflict as error:
+            handle = self.server.store.submit(request_id, data, cell=self.cell())
+        except (Conflict, StaleCell) as error:
             self.reply(409, {"error": str(error)})
             return
         except (MediaError, ValueError, RecursionError):

@@ -2,7 +2,7 @@ use ids::GatewayRequestId;
 use sqlx::PgPool;
 
 use super::{provider_runs::finish_provider_run_in, queue_cooldowns, ClaimedProviderRun, RunOutcome};
-use crate::{gateway_dispatch_controls, gateway_provider_credentials, gateway_routing_policies};
+use crate::{gateway_cells::{self, CellIdentity}, gateway_dispatch_controls, gateway_provider_credentials, gateway_routing_policies};
 
 #[derive(Clone, Copy)]
 pub struct DispatchAuthorization<'a> {
@@ -10,6 +10,7 @@ pub struct DispatchAuthorization<'a> {
     pub project: i32,
     pub alternate_estimated_usd_nanos: Option<i64>,
     pub credential_model: Option<&'a str>,
+    pub cell: Option<&'a CellIdentity>,
 }
 
 /// Authorize the outgoing call against the current lease, controls, policies,
@@ -59,6 +60,10 @@ async fn begin(
     pool: &PgPool, run: &ClaimedProviderRun, authorization: DispatchAuthorization<'_>, evidence: Evidence<'_>,
 ) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    // Leave the claim leased. Its expiry requeues work that never reached the send boundary.
+    if !gateway_cells::lock_active(&mut tx, authorization.cell).await? {
+        return Ok(false);
+    }
     gateway_dispatch_controls::lock_boundary(&mut tx, &run.account_id, true).await?;
     gateway_routing_policies::lock_for_admission(&mut *tx, &run.account_id).await?;
     let active = sqlx::query_scalar::<_, String>(

@@ -19,7 +19,7 @@ WITH active AS (
     FROM gateway_requests r
     JOIN gateway_provider_runs p ON p.request_id = r.id
     WHERE r.dispatched_at IS NULL AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
-      AND least(r.created_at, r.dispatch_after) <= statement_timestamp() - interval '15 minutes'
+      AND least(r.created_at, r.dispatch_after) <= gateway_queue_cutoff(statement_timestamp())
       AND p.request_payload IS NOT NULL
       AND (r.uncertain_at IS NULL OR (p.recheck_requested_at IS NOT NULL AND p.poll_deadline IS NOT NULL))
     ORDER BY least(r.created_at, r.dispatch_after), r.id

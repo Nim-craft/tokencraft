@@ -63,6 +63,9 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
         "apply the matching TokenCraft migrations before starting this gateway profile"
       );
     }
+    if db::migrations_current(&mut connection).await? {
+      demo.verify_cell(&mut connection).await?;
+    }
     demo.verify_funding_database(&pool, is_hosted).await?;
   }
 

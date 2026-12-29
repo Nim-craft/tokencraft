@@ -132,6 +132,9 @@ export function gatewayRuntime(env) {
       env.TOKENCRAFT_STORAGE_CRAFT_ORIGIN || env.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS !== "true")) {
     throw new Error("Disable live provider, billing, Storage Craft, BYOK, and Workflows integrations for auth staging");
   }
+  if (Boolean(env.TOKENCRAFT_CELL_ID) !== Boolean(env.TOKENCRAFT_CELL_EPOCH)) {
+    throw new Error("Set TOKENCRAFT_CELL_ID and TOKENCRAFT_CELL_EPOCH together");
+  }
   if (catalog && !env.FAL_KEY?.trim()) throw new Error("fal Worker secret is missing");
   if (artcraft && !env.TOKENCRAFT_PROVIDER_CREDENTIAL_KEY) {
     throw new Error("TokenCraft provider credential key is missing");
@@ -168,6 +171,10 @@ export function gatewayRuntime(env) {
       ...identityRuntime(env),
       ...(env.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS === "true" && {
         TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS: "true",
+      }),
+      ...(env.TOKENCRAFT_CELL_ID && {
+        TOKENCRAFT_CELL_ID: env.TOKENCRAFT_CELL_ID,
+        TOKENCRAFT_CELL_EPOCH: env.TOKENCRAFT_CELL_EPOCH,
       }),
       ...(usesConnectors && { TOKENCRAFT_QUEUE_STATE_ORIGIN: `http://${journalHost}` }),
       ...(catalog && { FAL_KEY: env.FAL_KEY, TOKENCRAFT_PROVIDER_CATALOG: catalog }),

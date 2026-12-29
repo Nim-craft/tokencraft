@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { fetchArtifactLink } from '../artifact-links.mjs';
+import { cellRecovery } from '../cell-recovery.mjs';
 import { fileQueueState } from '../queue-state.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
@@ -103,7 +104,10 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
   const authorize = serviceAuthorization(token, {
     previousToken, previousTokenExpiresAt, minimumPreviousLength: tenantKeys ? 32 : 24,
   });
-  const { load, save } = journal ?? await fileQueueState(statePath);
+  journal ??= await fileQueueState(statePath);
+  const { load, save } = journal;
+  const cells = cellRecovery(journal, ({ outcome }) => outcome?.status === 'accepted' ? 'accepted'
+    : ['rejected', 'unavailable'].includes(outcome?.status) ? 'not_sent' : 'unresolved');
   const activeWrites = new Map();
 
   function observe(request, response, operation) {
@@ -136,9 +140,11 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
       cooldown_ms ? { 'retry-after': String(Math.ceil(cooldown_ms / 1_000)) } : {});
     const payload = provider.input(job);
     if (!payload) return reply({ status: 'rejected' });
+    const refusal = await cells.refuse(request);
+    if (refusal) return send(response, refusal.status, { error: refusal.error });
     const fingerprint = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
     const reserved = await serialize(id, async () => {
-      const intent = { fingerprint, credentialTag, model: payload.model };
+      const intent = { fingerprint, credentialTag, model: payload.model, createdAt: Date.now() };
       // An unreadable receipt may belong to an already-submitted job.
       let recorded = await load(id).catch(() => null);
       if (recorded === undefined) {
@@ -158,7 +164,7 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
       if (!Number.isFinite(retryAt)) return { outcome: { status: 'unavailable', cooldown_ms: outcome.cooldown_ms } };
       if (Date.now() < retryAt) return { outcome };
       // Save the unresolved retry intent before the upstream call.
-      const retry = { ...intent, retried: true };
+      const retry = { ...intent, createdAt: recorded.createdAt, retried: true };
       try {
         await save(id, retry, { previous: recorded });
       } catch (error) {
@@ -170,6 +176,13 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     const publicOutcome = (outcome) => outcome?.status === 'accepted'
       ? { status: 'accepted', handle: id } : outcome ?? { status: 'uncertain' };
     if (!reserved.intent) return reply(publicOutcome(reserved.outcome));
+    const fenced = await cells.refuse(request);
+    if (fenced) {
+      // Nothing was sent. Let the current cell use this request ID.
+      await serialize(id, () => save(id, { ...reserved.intent, outcome: { status: 'unavailable' }, retryAt: Date.now() },
+        { previous: reserved.intent }));
+      return send(response, fenced.status, { error: fenced.error });
+    }
     const outcome = await provider.submit(payload, delegated).catch(() => ({ status: 'uncertain' }));
     const canRetry = !reserved.intent.retried && outcome.status === 'unavailable' && outcome.retry_after_ms;
     const retryAt = canRetry ? Date.now() + outcome.retry_after_ms : undefined;
@@ -223,6 +236,7 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     if (monitor?.handle(request, response)) return;
     try {
       if (!authorize(request)) return send(response, 401, { error: 'unauthorized' });
+      if (await cells.list(request, response)) return;
       if (request.method === 'POST' && request.url === '/v1/jobs') {
         observe(request, response, 'submit');
         return await submit(request, response);

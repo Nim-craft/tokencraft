@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { fetchArtifactLink } from '../artifact-links.mjs';
+import { cellRecovery } from '../cell-recovery.mjs';
 import { fileQueueState } from '../queue-state.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
@@ -112,7 +113,10 @@ export async function queueServer({ state: statePath, journal, token, provider, 
   const authorize = serviceAuthorization(token, {
     previousToken, previousTokenExpiresAt, minimumPreviousLength: tenantKeys ? 32 : 24,
   });
-  const { load, save } = journal ?? await fileQueueState(statePath);
+  journal ??= await fileQueueState(statePath);
+  const { load, save } = journal;
+  const cells = cellRecovery(journal, ({ outcome }) => outcome?.status === 'accepted' ? 'accepted'
+    : ['rejected', 'unavailable'].includes(outcome?.status) ? 'not_sent' : 'unresolved');
   const activeWrites = new Map();
   const notifications = new Map();
 
@@ -146,6 +150,8 @@ export async function queueServer({ state: statePath, journal, token, provider, 
       cooldown_ms ? { 'retry-after': String(Math.ceil(cooldown_ms / 1_000)) } : {});
     const payload = provider.input(job);
     if (!payload) return reply({ status: 'rejected' });
+    const refusal = await cells.refuse(request);
+    if (refusal) return send(response, refusal.status, { error: refusal.error });
     const completion = job.completion;
     if (completion !== undefined && (!webhooks || !completion
         || completion.path !== `/v1/connector-jobs/${id}/completion`
@@ -154,7 +160,7 @@ export async function queueServer({ state: statePath, journal, token, provider, 
     }
     const fingerprint = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
     const proof = completion && randomBytes(32).toString('hex');
-    const intent = { model: job.model, fingerprint, credentialTag,
+    const intent = { model: job.model, fingerprint, credentialTag, createdAt: Date.now(),
       ...(proof && { proof, completionToken: completion.token }) };
     const publicOutcome = (outcome) => outcome?.status === 'accepted'
       ? { status: 'accepted', handle: id } : outcome ?? { status: 'uncertain' };
@@ -185,6 +191,13 @@ export async function queueServer({ state: statePath, journal, token, provider, 
       return { intent: retry };
     });
     if (!reserved.intent) return reply(publicOutcome(reserved.outcome));
+    const fenced = await cells.refuse(request);
+    if (fenced) {
+      // Nothing was sent. Let the current cell use this request ID.
+      await serialize(id, () => save(id, { ...reserved.intent, outcome: { status: 'unavailable' }, retryAt: Date.now() },
+        { previous: reserved.intent }));
+      return send(response, fenced.status, { error: fenced.error });
+    }
     const callbackProof = reserved.intent.proof;
     const url = callbackProof && webhooks.callbackUrl(id, callbackProof);
     const outcome = await provider.submit(job.model, payload, url, delegated).catch(() => ({ status: 'uncertain' }));
@@ -295,6 +308,7 @@ export async function queueServer({ state: statePath, journal, token, provider, 
       const callback = webhooks?.route(request);
       if (callback) return await completionCallback(request, response, callback);
       if (!authorize(request)) return send(response, 401, { error: 'unauthorized' });
+      if (await cells.list(request, response)) return;
       if (request.method === 'POST' && request.url === '/v1/jobs') {
         observe(request, response, 'submit');
         return await submit(request, response);

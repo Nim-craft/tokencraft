@@ -78,7 +78,11 @@ impl ArtifactStorage {
         readiness.tasks().spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(5));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            while readiness.work_tick(&mut timer).await {
+            // Keep probing during recovery so saved artifacts stay readable.
+            while readiness.tick_until_shutdown(&mut timer).await {
+                if !readiness.database_schema_ready() {
+                    continue;
+                }
                 let mut available = true;
                 if let Some(files) = &self.files {
                     available = files.probe(&pool).await.is_ok();

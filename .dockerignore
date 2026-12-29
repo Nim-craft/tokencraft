@@ -123,6 +123,7 @@
 !plugins/providers/compute/z-image-turbo/model.json
 !plugins/providers/inference/README.md
 !plugins/providers/inference/artifact-links.mjs
+!plugins/providers/inference/cell-recovery.mjs
 !plugins/providers/inference/queue-state.mjs
 !plugins/providers/inference/fal/LICENSE
 !plugins/providers/inference/fal/README.md
