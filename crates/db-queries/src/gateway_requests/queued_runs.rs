@@ -48,7 +48,7 @@ pub async fn claim_queue_poll(
              FROM gateway_provider_runs p
              WHERE p.binding_digest = ANY($1::text[]) AND p.poll_after IS NOT NULL
                AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= statement_timestamp()
-               AND p.poll_deadline > statement_timestamp()
+               AND p.poll_deadline > (SELECT gateway_poll_clock(statement_timestamp()))
              ORDER BY p.binding_digest, greatest(p.poll_after, p.poll_retry_after, p.lease_until), p.request_id
              LIMIT 1024
            ), saturated AS MATERIALIZED (
@@ -87,7 +87,7 @@ pub async fn claim_queue_poll(
                AND r.adapter = 'connector_queue' AND p.binding_digest = ANY($1::text[])
                AND p.poll_after IS NOT NULL
                AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= statement_timestamp()
-               AND p.poll_deadline > statement_timestamp()
+               AND p.poll_deadline > (SELECT gateway_poll_clock(statement_timestamp()))
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
                AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
              ORDER BY coalesce(q.turn, 0), p.poll_after, r.sid
@@ -102,7 +102,7 @@ pub async fn claim_queue_poll(
              FROM ready WHERE p.request_id = ready.id AND p.binding_digest = ANY($1::text[])
                AND p.poll_after IS NOT NULL
                AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= clock_timestamp()
-               AND p.poll_deadline > clock_timestamp()
+               AND p.poll_deadline > (SELECT gateway_poll_clock(clock_timestamp()))
              RETURNING p.request_id, p.binding_digest, p.upstream_model, p.upstream_handle, p.lease_until,
                        p.result_observed_at, ready.project_id
            ), served AS (
@@ -202,7 +202,7 @@ pub async fn record_result_observed(
              UPDATE gateway_provider_runs SET
                  result_observed_at = coalesce(result_observed_at, clock_timestamp()), queue_state = 'completed'
              WHERE request_id = $1 AND lease_until = $2 AND upstream_handle = $3
-               AND lease_until > clock_timestamp() AND poll_deadline > clock_timestamp()
+               AND lease_until > clock_timestamp() AND poll_deadline > (SELECT gateway_poll_clock(clock_timestamp()))
              RETURNING request_id
          ), charged AS (
              INSERT INTO gateway_usage_observations
@@ -235,9 +235,10 @@ pub async fn renew_publication(
              FOR UPDATE
          )
          UPDATE gateway_provider_runs p SET
-             lease_until = least(clock_timestamp() + interval '20 seconds', p.poll_deadline)
+             lease_until = least(clock_timestamp() + interval '20 seconds',
+                 p.poll_deadline + (clock_timestamp() - (SELECT gateway_poll_clock(clock_timestamp()))))
          FROM locked WHERE p.request_id = locked.id AND p.lease_until = $2
-           AND p.lease_until > clock_timestamp() AND p.poll_deadline > clock_timestamp()
+           AND p.lease_until > clock_timestamp() AND p.poll_deadline > (SELECT gateway_poll_clock(clock_timestamp()))
            AND p.result_observed_at IS NOT NULL
          RETURNING p.lease_until AS "lease!""#,
         request,
@@ -266,7 +267,7 @@ pub async fn defer_queue_poll(
              FOR UPDATE
          )
          UPDATE gateway_provider_runs p SET lease_until = NULL,
-             poll_after = least(p.poll_deadline, greatest(
+             poll_after = least(p.poll_deadline + (clock_timestamp() - (SELECT gateway_poll_clock(clock_timestamp()))), greatest(
                  CASE WHEN p.result_observed_at IS NOT NULL THEN
                      clock_timestamp() + make_interval(secs =>
                          least(30, 2 << p.publication_retry_step) * (0.9 + 0.1 * random()))
@@ -284,7 +285,7 @@ pub async fn defer_queue_poll(
                                 ELSE coalesce($3, p.queue_state) END
          FROM locked WHERE p.request_id = locked.id AND p.lease_until = $2
            AND (locked.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
-           AND p.lease_until > clock_timestamp() AND p.poll_deadline > clock_timestamp()",
+           AND p.lease_until > clock_timestamp() AND p.poll_deadline > (SELECT gateway_poll_clock(clock_timestamp()))",
         task.request_id,
         task.lease,
         state,

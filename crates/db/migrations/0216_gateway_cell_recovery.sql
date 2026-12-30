@@ -45,16 +45,35 @@ CREATE TABLE public.gateway_cell_connector_jobs (
     FOREIGN KEY (epoch, binding_digest) REFERENCES public.gateway_cell_connector_scans ON DELETE CASCADE
 );
 
+-- Outages never overlap. At most one is open, and activation closes it.
+CREATE TABLE public.gateway_cell_outages (
+    started_at timestamptz PRIMARY KEY,
+    ended_at timestamptz CHECK (ended_at >= started_at)
+);
+CREATE UNIQUE INDEX gateway_cell_open_outage_idx ON public.gateway_cell_outages ((true)) WHERE ended_at IS NULL;
+
 -- Return the oldest anchor still inside the 15-minute queue and receipt window.
--- Time between the outage and activation does not count against the window.
+-- Outages inside the window do not count against it. UTC keeps a day at 24 hours.
 CREATE FUNCTION public.gateway_queue_cutoff(at_time timestamptz) RETURNS timestamptz
+LANGUAGE sql STABLE SET search_path = pg_catalog, public SET timezone = 'UTC' AS $$
+    WITH outage AS (
+        SELECT started_at, least(ended_at, at_time) AS ended_at
+        FROM public.gateway_cell_outages WHERE started_at < at_time
+    ), recent AS (
+        SELECT ended_at, ended_at - started_at AS lasted, coalesce(sum(ended_at - started_at) OVER (
+            ORDER BY started_at DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ), interval '0') AS later
+        FROM outage
+    )
+    SELECT at_time - interval '15 minutes' - coalesce(
+        sum(lasted) FILTER (WHERE ended_at > at_time - interval '15 minutes' - later), interval '0')
+    FROM recent
+$$;
+
+-- Poll deadlines stand still during recovery. Activation extends them by the same time.
+CREATE FUNCTION public.gateway_poll_clock(at_time timestamptz) RETURNS timestamptz
 LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
-    SELECT CASE
-        WHEN mode = 'recovering' THEN outage_started_at - interval '15 minutes'
-        WHEN outage_ended_at > at_time - interval '15 minutes'
-            THEN at_time - interval '15 minutes' - (outage_ended_at - outage_started_at)
-        ELSE at_time - interval '15 minutes'
-    END FROM public.gateway_cell_ownership WHERE singleton
+    SELECT least(at_time, (SELECT recovery_started_at FROM public.gateway_cell_ownership WHERE mode = 'recovering'))
 $$;
 
 -- Earlier gateways do not check cell ownership before they send work.

@@ -164,7 +164,7 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
       if (!Number.isFinite(retryAt)) return { outcome: { status: 'unavailable', cooldown_ms: outcome.cooldown_ms } };
       if (Date.now() < retryAt) return { outcome };
       // Save the unresolved retry intent before the upstream call.
-      const retry = { ...intent, createdAt: recorded.createdAt, retried: true };
+      const retry = { ...intent, createdAt: recorded.createdAt, retried: recorded.unsent ? recorded.retried : true };
       try {
         await save(id, retry, { previous: recorded });
       } catch (error) {
@@ -178,8 +178,9 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     if (!reserved.intent) return reply(publicOutcome(reserved.outcome));
     const fenced = await cells.refuse(request);
     if (fenced) {
-      // Nothing was sent. Let the current cell use this request ID.
-      await serialize(id, () => save(id, { ...reserved.intent, outcome: { status: 'unavailable' }, retryAt: Date.now() },
+      // Nothing was sent. Let the current cell use this request ID with its supplier retry intact.
+      await serialize(id, () => save(id, { ...reserved.intent, outcome: { status: 'unavailable' }, retryAt: Date.now(),
+        unsent: true },
         { previous: reserved.intent }));
       return send(response, fenced.status, { error: fenced.error });
     }

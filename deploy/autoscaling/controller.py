@@ -27,10 +27,10 @@ BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
 SET LOCAL lock_timeout = '1500ms';
 SET LOCAL statement_timeout = '3s';
 SET LOCAL idle_in_transaction_session_timeout = '20s';
-LOCK TABLE public.gateway_admission_control IN ACCESS SHARE MODE;
+LOCK TABLE public.gateway_admission_control, public.gateway_cell_ownership IN ACCESS SHARE MODE;
 SELECT CASE WHEN pg_is_in_recovery() THEN 'unknown'
-       ELSE coalesce((SELECT CASE WHEN paused THEN 'paused' ELSE 'open' END
-                     FROM public.gateway_admission_control WHERE singleton), 'unknown') END;
+       ELSE coalesce((SELECT CASE WHEN control.paused OR cell.mode <> 'active' THEN 'paused' ELSE 'open' END
+                     FROM public.gateway_admission_control control CROSS JOIN public.gateway_cell_ownership cell), 'unknown') END;
 """
 
 

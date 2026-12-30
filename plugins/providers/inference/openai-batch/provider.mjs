@@ -110,6 +110,33 @@ export async function openAiBatchServer({
     headers: { authorization: `Bearer ${apiKey}`, ...init?.headers },
   });
 
+  // Only one submission can turn an unsent record back into a claim.
+  const claims = new Map();
+  async function claim(id, intent) {
+    const next = (claims.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      try {
+        // Claim before any supplier operation. The filesystem journal survives process
+        // restarts and creation of the same intent only succeeds in a single replica.
+        await save(id, intent, { create: true });
+        return undefined;
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+      const prior = await load(id);
+      if (prior?.fingerprint !== intent.fingerprint || prior.model !== intent.model) return { status: 'uncertain' };
+      if (prior.batch) return { status: 'accepted', handle: id };
+      if (prior.status !== 'not_sent') return { status: prior.status ?? 'uncertain' };
+      await save(id, intent);
+      return undefined;
+    });
+    claims.set(id, next);
+    try {
+      return await next;
+    } finally {
+      if (claims.get(id) === next) claims.delete(id);
+    }
+  }
+
   async function submit(job, rows, refuse) {
     const id = job.request_id;
     const data = rows.map((row) => JSON.stringify({
@@ -119,20 +146,8 @@ export async function openAiBatchServer({
     })).join('\n') + '\n';
     const fingerprint = createHash('sha256').update(data).digest('hex');
     const intent = { id, model: job.model, fingerprint, rows: rows.map((row) => row.custom_id), createdAt: Date.now() };
-    try {
-      // Claim before any supplier operation. The filesystem journal survives process
-      // restarts and creation of the same intent only succeeds in a single replica.
-      await save(id, intent, { create: true });
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      const prior = await load(id);
-      const same = prior?.fingerprint === fingerprint && prior.model === job.model;
-      if (!same || prior.status !== 'not_sent') {
-        return same ? prior.batch ? { status: 'accepted', handle: id } : { status: prior.status ?? 'uncertain' }
-          : { status: 'uncertain' };
-      }
-      await save(id, intent);
-    }
+    const recorded = await claim(id, intent);
+    if (recorded) return recorded;
     const unsent = async (refusal) => {
       // No batch was created. Let the current cell use this request ID.
       await save(id, { ...intent, status: 'not_sent' });

@@ -54,7 +54,7 @@ BEGIN
                                 'workflow_run_review_requests', 'workflow_run_review_decisions')
           AND c.relname NOT IN ('gateway_credit_accounts', 'gateway_credit_holds', 'gateway_credit_postings',
                                 'gateway_credit_admission_control', 'gateway_craft_wallet_jobs')
-          AND c.relname NOT IN ('gateway_cell_ownership', 'gateway_cell_events')
+          AND c.relname NOT IN ('gateway_cell_ownership', 'gateway_cell_outages', 'gateway_cell_events')
           AND c.relname NOT LIKE 'gateway_checkout_%'
           AND c.relname NOT LIKE 'craft_identity_%'
     LOOP
@@ -202,7 +202,7 @@ BEGIN
         '_sqlx_migrations', 'gateway_schema_compatibility', 'gateway_admission_control',
         'gateway_credit_accounts', 'gateway_credit_holds', 'gateway_credit_postings',
         'gateway_credit_admission_control', 'gateway_checkout_test_funding',
-        'gateway_cell_ownership', 'gateway_cell_events'
+        'gateway_cell_ownership', 'gateway_cell_outages', 'gateway_cell_events'
     ]
     LOOP
         metadata := to_regclass(format('public.%I', metadata_name));

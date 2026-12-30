@@ -21,11 +21,11 @@ pub async fn binding_dependencies(
                     CASE
                       WHEN r.uncertain_at IS NULL AND r.dispatched_at IS NULL
                            AND p.request_payload IS NOT NULL
-                           AND LEAST(r.created_at, r.dispatch_after) > gateway_queue_cutoff(now())
+                           AND LEAST(r.created_at, r.dispatch_after) > (SELECT gateway_queue_cutoff(now()))
                         THEN 'queued'
                       WHEN r.uncertain_at IS NULL AND r.dispatched_at IS NOT NULL
                         THEN 'in_flight'
-                      WHEN p.recheck_requested_at IS NOT NULL AND p.poll_deadline > now()
+                      WHEN p.recheck_requested_at IS NOT NULL AND p.poll_deadline > (SELECT gateway_poll_clock(now()))
                         THEN 'in_flight'
                       WHEN r.adapter IN ('fal_queue', 'kinovi_queue', 'connector_queue')
                            AND r.content_removed_at IS NULL
@@ -45,7 +45,7 @@ pub async fn binding_dependencies(
                         THEN 'recheck_window'
                       WHEN r.adapter = 'connector_queue' AND r.content_removed_at IS NULL
                            AND r.uncertain_at IS NOT NULL AND p.upstream_handle IS NULL
-                           AND r.dispatched_at > gateway_queue_cutoff(now())
+                           AND r.dispatched_at > (SELECT gateway_queue_cutoff(now()))
                            AND p.error_code IN ('connector_submission_unconfirmed', 'submission_interrupted')
                            AND (p.connector_recovery_enabled OR EXISTS (
                              SELECT 1 FROM gateway_connector_completions completion
@@ -55,7 +55,8 @@ pub async fn binding_dependencies(
                     END AS phase
                FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
               WHERE num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
-                AND (r.uncertain_at IS NULL OR r.uncertain_at > now() - interval '25 hours')
+                AND (r.uncertain_at IS NULL OR r.uncertain_at >
+                     least(now() - interval '25 hours', (SELECT gateway_queue_cutoff(now()))))
            )
            SELECT phase, adapter, offer_id, provider, upstream_model, binding_digest, count(*) AS requests
              FROM outstanding WHERE phase IS NOT NULL

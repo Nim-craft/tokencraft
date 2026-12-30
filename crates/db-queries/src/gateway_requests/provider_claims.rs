@@ -78,8 +78,8 @@ pub async fn claim_provider_run(
                      OR (r.adapter = 'connector_queue' AND p.binding_digest = ANY($2::text[])))
                    AND r.dispatched_at IS NULL AND r.canceled_at IS NULL AND r.failed_at IS NULL
                    AND r.dispatch_after <= statement_timestamp()
-                   AND r.dispatch_after > gateway_queue_cutoff(statement_timestamp())
-                   AND r.created_at > gateway_queue_cutoff(statement_timestamp())
+                   AND r.dispatch_after > (SELECT gateway_queue_cutoff(statement_timestamp()))
+                   AND r.created_at > (SELECT gateway_queue_cutoff(statement_timestamp()))
                    AND p.request_payload IS NOT NULL
                    AND (cardinality($4::bigint[]) = 0 OR scope.lock_key IS NULL OR scope.lock_key <> ALL($4))
                    AND NOT EXISTS (

@@ -1,7 +1,7 @@
 //! Name a cell, and recover it in another region.
 
 use anyhow::{bail, ensure, Context, Result};
-use db_queries::gateway_cells::{self, Activation, CellIdentity, Promotion};
+use db::cells::{self, Activation, CellIdentity, Promotion};
 
 pub const USAGE: &str = "Usage: admin-cli cell <command>
   status                          show the cell ID, epoch, and mode
@@ -17,7 +17,7 @@ pub async fn run(pool: &db::PgPool, args: &[String]) -> Result<()> {
     ensure!(db::is_writable_primary(&mut conn).await?, "cell commands require the cell's writable primary database");
     match args.as_slice() {
         ["status"] => {
-            let cell = gateway_cells::load(&mut conn).await?;
+            let cell = cells::load(&mut conn).await?;
             println!("cell: {}", cell.cell_id.as_deref().unwrap_or("unnamed"));
             println!("epoch: {}", cell.epoch);
             println!("mode: {}", cell.mode);
@@ -29,13 +29,13 @@ pub async fn run(pool: &db::PgPool, args: &[String]) -> Result<()> {
             }
         }
         ["init", cell_id] => {
-            ensure!(gateway_cells::valid_cell_id(cell_id), "use 1 to 63 lowercase letters, digits, or hyphens");
-            ensure!(gateway_cells::initialize(pool, cell_id).await?, "this cell already has an ID");
+            ensure!(cells::valid_cell_id(cell_id), "use 1 to 63 lowercase letters, digits, or hyphens");
+            ensure!(cells::initialize(pool, cell_id).await?, "this cell already has an ID");
             println!("cell: {cell_id}\nStart every gateway process with TOKENCRAFT_CELL_ID={cell_id} and TOKENCRAFT_CELL_EPOCH=1.");
         }
         ["promote", rest @ ..] => {
             let (identity, outage_started_at) = promotion(rest)?;
-            match gateway_cells::promote(pool, &identity, outage_started_at).await? {
+            match cells::promote(pool, &identity, outage_started_at).await? {
                 Promotion::Promoted => println!(
                     "mode: recovering\nepoch: {0}\nStart the recovery processes with TOKENCRAFT_CELL_EPOCH={0}, then run admin-cli cell reconcile.",
                     identity.epoch
@@ -46,8 +46,8 @@ pub async fn run(pool: &db::PgPool, args: &[String]) -> Result<()> {
             }
         }
         ["reconcile"] => {
-            let mut report = serde_json::to_value(gateway_cells::reconciliation(&mut conn).await?)?;
-            report["mode"] = gateway_cells::load(&mut conn).await?.mode.into();
+            let mut report = serde_json::to_value(cells::reconciliation(&mut conn).await?)?;
+            report["mode"] = cells::load(&mut conn).await?.mode.into();
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         ["activate"] => activate(pool, None).await?,
@@ -61,7 +61,7 @@ pub async fn run(pool: &db::PgPool, args: &[String]) -> Result<()> {
 }
 
 async fn activate(pool: &db::PgPool, override_reason: Option<&str>) -> Result<()> {
-    match gateway_cells::activate(pool, override_reason).await? {
+    match cells::activate(pool, override_reason).await? {
         Activation::Activated { held } => println!("mode: active\nheld for review: {held}"),
         Activation::NotRecovering => bail!("the cell is not recovering"),
         Activation::Incomplete => bail!(

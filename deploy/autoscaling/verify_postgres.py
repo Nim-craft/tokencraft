@@ -146,10 +146,16 @@ def check_queries(pg_bin, directory):
     """)
     assert sample("capacity_collector")["admissions_paused"] is None
     query("-c", "GRANT SELECT ON public.gateway_admission_control TO capacity_collector")
+    assert sample("capacity_collector")["admissions_paused"] is None
+    query("-c", "GRANT SELECT ON public.gateway_cell_ownership TO capacity_collector")
     observed = sample("capacity_collector")
     assert observed["admissions_paused"] is True and observed["eligible_sample"] == 1, observed
     query("-c", "UPDATE public.gateway_admission_control SET paused = false")
     assert sample("capacity_collector")["admissions_paused"] is False
+    query("-c", "UPDATE public.gateway_cell_ownership SET cell_id = 'fixture', mode = 'recovering', "
+          "outage_started_at = now(), recovery_started_at = now()")
+    assert sample("capacity_collector")["admissions_paused"] is True
+    query("-c", "UPDATE public.gateway_cell_ownership SET mode = 'active', outage_ended_at = now()")
     assert query("-c", "SELECT has_table_privilege('capacity_collector', 'public.gateway_admission_control', 'UPDATE')") == "f"
     print("PASS full migration chain; the standalone sampler sees pause with read access and preserves queue signals")
     verify_scale_in(pg_bin, directory, query)
@@ -333,6 +339,10 @@ def verify_scale_in(pg_bin, directory, query):
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(calls) == 1 and "--resource-version=11" in calls[0] and "--current-replicas=3" in calls[0]
     query("-c", "UPDATE public.gateway_admission_control SET paused = false")
+    query("-c", "UPDATE public.gateway_cell_ownership SET mode = 'recovering', outage_ended_at = NULL")
+    recovering = invoke()
+    assert recovering["decision"] == "hold" and "paused" in recovering["reason"], recovering
+    query("-c", "UPDATE public.gateway_cell_ownership SET mode = 'active', outage_ended_at = now()")
     print("PASS an in-flight scale-in holds the pause, and a paused or unreadable writer vetoes a stale open plan")
 
 

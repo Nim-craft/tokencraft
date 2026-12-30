@@ -186,15 +186,17 @@ export async function queueServer({ state: statePath, journal, token, provider, 
       if (Date.now() < retryAt) return { outcome };
       // Persist an unresolved intent before retrying. A restart during this
       // attempt must reconcile the original job instead of submitting again.
-      const retry = { ...recorded, outcome: undefined, retryAt: undefined, retried: true };
+      const retry = { ...recorded, outcome: undefined, retryAt: undefined, unsent: undefined,
+        retried: recorded.unsent ? recorded.retried : true };
       await save(id, retry, { previous: recorded });
       return { intent: retry };
     });
     if (!reserved.intent) return reply(publicOutcome(reserved.outcome));
     const fenced = await cells.refuse(request);
     if (fenced) {
-      // Nothing was sent. Let the current cell use this request ID.
-      await serialize(id, () => save(id, { ...reserved.intent, outcome: { status: 'unavailable' }, retryAt: Date.now() },
+      // Nothing was sent. Let the current cell use this request ID with its supplier retry intact.
+      await serialize(id, () => save(id, { ...reserved.intent, outcome: { status: 'unavailable' }, retryAt: Date.now(),
+        unsent: true },
         { previous: reserved.intent }));
       return send(response, fenced.status, { error: fenced.error });
     }

@@ -1,6 +1,7 @@
 //! The cell identity configured for this process.
 
 use anyhow::{ensure, Context};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use db_queries::gateway_cells::{self, CellIdentity, Ownership};
 
 const CELL_ID: &str = "TOKENCRAFT_CELL_ID";
@@ -22,6 +23,15 @@ fn parse(cell_id: Option<String>, epoch: Option<String>) -> anyhow::Result<Optio
     ensure!(gateway_cells::valid_cell_id(&cell_id),
         "{CELL_ID} must be 1 to 63 lowercase letters, digits, or hyphens");
     Ok(Some(CellIdentity { cell_id, epoch }))
+}
+
+/// A connector or tool runner uses these headers to refuse an older epoch.
+pub(super) fn headers(identity: Option<&CellIdentity>) -> HeaderMap {
+    identity.map(|cell| HeaderMap::from_iter([
+        (HeaderName::from_static("x-tokencraft-cell"),
+            HeaderValue::from_str(&cell.cell_id).expect("cell IDs are validated ASCII")),
+        (HeaderName::from_static("x-tokencraft-cell-epoch"), HeaderValue::from(cell.epoch)),
+    ])).unwrap_or_default()
 }
 
 pub(super) async fn verify(conn: &mut sqlx::PgConnection, identity: Option<&CellIdentity>) -> anyhow::Result<()> {

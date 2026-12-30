@@ -2,11 +2,13 @@ from contextlib import contextmanager
 from hashlib import sha256
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 from threading import Thread
 import time
 import unittest
+from unittest.mock import patch
 
 from engine import Engine, Limits
 from queue_store import Conflict, StaleCell, Store
@@ -148,6 +150,34 @@ class ProtocolTests(unittest.TestCase):
                 store.submit("req_second", submission, source_free=True, cell=("cell-a", 1))
             self.assertEqual(store.submit("req_first", submission, source_free=True, cell=("cell-a", 2)), handle)
             self.assertIsNotNone(store.submit("req_other_cell", submission, source_free=True, cell=("cell-b", 1)))
+
+    def test_runner_pinned_to_a_cell_accepts_its_workflow_steps(self):
+        digest = sha256(IMAGE_1X1).hexdigest()
+        payload = json.dumps({
+            "version": 1, "request_id": "step_pinned", "model": "image.resize",
+            "input": {"kind": "tool", "revision": 1,
+                      "inputs": {"image": {"sha256": digest, "size_bytes": len(IMAGE_1X1)}},
+                      "parameters": {"width": 32, "height": 24}},
+        })
+
+        def submit(port, **cell):
+            headers = {"Idempotency-Key": "step_pinned", "Content-Type": "application/json", **cell}
+            status, _, body = request(port, "POST", "/v1/jobs", headers=headers, data=payload)
+            return status, json.loads(body).get("outcome", {}).get("status")
+
+        def cell(name, epoch):
+            return {"X-TokenCraft-Cell": name, "X-TokenCraft-Cell-Epoch": str(epoch)}
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, TOKENCRAFT_CELL_ID="cell-a"):
+            store = Store(Path(folder), max_requests=8, retention_seconds=60, request_bytes=1024 * 1024)
+            self.addCleanup(store.close)
+            with running(store, Engine(Limits(timeout_seconds=10)), start_worker=False) as port:
+                self.assertEqual(request(port, "PUT", "/v1/jobs/step_pinned/inputs/image",
+                                         headers={"X-TokenCraft-Content-Sha256": digest}, data=IMAGE_1X1)[0], 204)
+                self.assertEqual(submit(port)[0], 400)
+                self.assertEqual(submit(port, **cell("cell-b", 1))[0], 400)
+                self.assertEqual(submit(port, **cell("cell-a", 2)), (200, "accepted"))
+                self.assertEqual(submit(port, **cell("cell-a", 1))[0], 409)
 
     def test_retention_rejects_new_sources_for_an_old_id(self):
         with tempfile.TemporaryDirectory() as folder:

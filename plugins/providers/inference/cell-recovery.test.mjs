@@ -22,12 +22,12 @@ const requestId = (letter) => `req_${letter.repeat(26)}`;
 // `paid` is the supplier path that starts billable work.
 const plugins = {
   fal: {
-    paid: '/fal-ai/flux/dev', supply: () => ({ request_id: 'fixture-job' }),
+    paid: '/fal-ai/flux/dev', retries: true, supply: () => ({ request_id: 'fixture-job' }),
     serve: (config, origin) => falServer({ ...config, provider: fal({ origin, key: 'fixture', artifactOrigins: [origin] }) }),
     job: { model: 'fal-ai/flux/dev', input: { kind: 'image', prompt: 'A lighthouse', aspect_ratio: '1:1', count: 1 } },
   },
   kinovi: {
-    paid: '/api/v1/jobs/createTask', supply: () => ({ taskId: 'fixture-job' }),
+    paid: '/api/v1/jobs/createTask', retries: true, supply: () => ({ taskId: 'fixture-job' }),
     serve: (config, origin) => kinoviServer({ ...config, provider: kinovi({ origin, key: 'fixture', artifactOrigins: [origin] }) }),
     job: { model: 'seedance-20', input: { kind: 'video', prompt: 'A lighthouse', duration_seconds: 5, resolution: '720p',
       aspect_ratio: '16:9' } },
@@ -69,6 +69,7 @@ for (const [name, plugin] of Object.entries(plugins)) {
     const state = await mkdtemp(join(tmpdir(), 'tokencraft-cell-'));
     t.after(() => rm(state, { recursive: true, force: true }));
     let paid = 0;
+    let throttle = false;
     // OpenAI Images accepts the job before its background supplier call starts.
     const settle = async (count) => {
       for (let i = 0; i < 100 && paid < count; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -77,7 +78,13 @@ for (const [name, plugin] of Object.entries(plugins)) {
     const supplier = await listen(createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
-      if (request.url === plugin.paid) paid += 1;
+      if (request.url === plugin.paid) {
+        paid += 1;
+        if (throttle) {
+          throttle = false;
+          return response.writeHead(429, { 'retry-after': '1' }).end();
+        }
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify(plugin.supply(request.url, Buffer.concat(chunks).toString())));
     }), t);
@@ -120,17 +127,33 @@ for (const [name, plugin] of Object.entries(plugins)) {
     await settle(2);
 
     // The fence rises after the old cell saved its intent and before it called the supplier.
-    const raced = requestId('3');
-    afterIntent = async () => {
-      afterIntent = async () => {};
-      assert.equal((await list(cell(3))).status, 200);
+    const race = async (id, epoch) => {
+      afterIntent = async () => {
+        afterIntent = async () => {};
+        assert.equal((await list(cell(epoch + 1))).status, 200);
+      };
+      assert.equal((await submit(id, cell(epoch))).status, 409);
     };
-    assert.equal((await submit(raced, cell(2))).status, 409);
+    const raced = requestId('3');
+    await race(raced, 2);
     await settle(2);
     const states = Object.fromEntries((await (await list(cell(3))).json()).jobs.map((job) => [job.request_id, job.state]));
     assert.equal(states[raced], 'not_sent');
-    assert.equal((await (await submit(raced, cell(3))).json()).outcome.status, 'accepted');
+    // Simultaneous retries of an unsent job reach the supplier once.
+    const retries = await Promise.all([1, 2, 3].map(async () => (await (await submit(raced, cell(3))).json()).outcome.status));
+    assert(retries.includes('accepted'));
     await settle(3);
+
+    if (plugin.retries) {
+      // A refused send does not use up the one permitted supplier retry.
+      const throttled = requestId('4');
+      await race(throttled, 3);
+      throttle = true;
+      assert.equal((await (await submit(throttled, cell(4))).json()).outcome.status, 'unavailable');
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      assert.equal((await (await submit(throttled, cell(4))).json()).outcome.status, 'accepted');
+      await settle(5);
+    }
   });
 }
 

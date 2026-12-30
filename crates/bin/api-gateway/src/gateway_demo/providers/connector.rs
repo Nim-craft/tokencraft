@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use db_queries::{gateway_cells::{CellIdentity, ConnectorJob}, gateway_requests::workflow_frames};
 
 use super::super::{
+    cell,
     artifacts::{self, FetchedImage, FetchedMedia},
     capabilities::{Dimensions, ImageBackground, InputKind, InputMetadata, OperationKind, OutputFormat, OutputOptions},
     catalog::{digest, valid_identifier, Adapter, Catalog, Offer, Pricing},
@@ -808,11 +809,7 @@ impl Connector {
 
     /// The connector refuses a send from an epoch older than the highest it has seen.
     fn identify_cell(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.cell {
-            Some(cell) => request.header("x-tokencraft-cell", &cell.cell_id)
-                .header("x-tokencraft-cell-epoch", cell.epoch.to_string()),
-            None => request,
-        }
+        request.headers(cell::headers(self.cell.as_ref()))
     }
 
     pub(super) async fn list_jobs(

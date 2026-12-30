@@ -909,7 +909,7 @@ Asynchronous replication can lose acknowledged requests. A retry of a lost reque
      --outage-started-at 2026-12-29T08:00:00Z --old-writer-fenced
    ```
 
-4. Start the recovery API and workers with `TOKENCRAFT_CELL_EPOCH=2`, then move ingress. Reads, receipt replays, provider polling, and receipt lookups work. New submissions return `503 admissions_paused`. Sends, workflow steps, webhooks, and cleanup wait.
+4. Start the recovery API and workers with `TOKENCRAFT_CELL_EPOCH=2`, then move ingress. On Cloudflare, set both cell variables on the Worker. Production releases read them back from the active version. Reads, receipt replays, provider polling, and receipt lookups work. New submissions return `503 admissions_paused`. Sends, workflow steps, webhooks, and cleanup wait.
 5. Run `admin-cli cell reconcile` until every connector is `completed`. The report lists:
    - `polling`: accepted jobs that keep running.
    - `sendable`: queued jobs that are safe to send. The connector returns the original job if it already has the request ID.

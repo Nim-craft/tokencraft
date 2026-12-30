@@ -2,6 +2,7 @@
 
 use chrono::{Duration, Utc};
 use db::PgPool;
+use db_queries::gateway_requests::{connector_completions, queued_runs};
 use db_queries::gateway_cells::{self as cells, Activation, CellIdentity, ConnectorJob, Ownership, Promotion};
 use ids::{AccountId, GatewayProjectId, GatewayRequestId, UserId};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -130,6 +131,45 @@ async fn scenario(pool: PgPool) {
     let remaining: bool = sqlx::query_scalar("SELECT poll_deadline > now() + interval '9 minutes' FROM gateway_provider_runs WHERE request_id = $1")
         .bind(&polling).fetch_one(&pool).await.unwrap();
     assert!(remaining, "an accepted job keeps the polling time it had when the outage began");
+    assert_eq!(db::admission_control::primary_pause_state(&pool).await.unwrap(), Some(true));
+
+    // Recovery outlasts the time the job had left. Polling continues and publication keeps a live lease.
+    sqlx::query("UPDATE gateway_cell_ownership SET recovery_started_at = now() - interval '20 minutes'")
+        .execute(&pool).await.unwrap();
+    let poll = queued_runs::claim_queue_poll(&pool, queued_runs::PollBindings { connectors: &[MEDIA.to_owned()] })
+        .await.unwrap().expect("an accepted job polls throughout recovery");
+    assert_eq!(poll.request_id, polling);
+    assert!(queued_runs::record_result_observed(&pool, &poll, None).await.unwrap());
+    let lease = queued_runs::renew_publication(&pool, &polling, poll.lease).await.unwrap().unwrap();
+    assert!(lease > Utc::now() + Duration::seconds(10));
+    sqlx::query("UPDATE gateway_cell_ownership SET recovery_started_at = now()").execute(&pool).await.unwrap();
+
+    // The frozen receipt window does not shorten a connector's requested delay.
+    let lookup_binding = "6".repeat(64);
+    let unconfirmed = fixture.request("connector_queue", &lookup_binding, 45).await;
+    sqlx::query("UPDATE gateway_requests SET dispatched_at = $2, uncertain_at = $2 WHERE id = $1")
+        .bind(&unconfirmed).bind(outage - Duration::minutes(15) + Duration::seconds(1)).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE gateway_provider_runs SET request_payload = NULL, connector_recovery_enabled = true,
+                     error_code = 'submission_interrupted' WHERE request_id = $1")
+        .bind(&unconfirmed).execute(&pool).await.unwrap();
+    let lookups = [lookup_binding.clone()];
+    let lookup = connector_completions::claim_lookup(&pool, &lookups).await.unwrap().unwrap();
+    connector_completions::defer_lookup(&pool, &lookup, 60_000).await.unwrap();
+    let delayed: bool = sqlx::query_scalar(
+        "SELECT next_lookup_at > now() + interval '50 seconds' FROM gateway_connector_completions WHERE request_id = $1",
+    ).bind(&unconfirmed).fetch_one(&pool).await.unwrap();
+    assert!(delayed && connector_completions::claim_lookup(&pool, &lookups).await.unwrap().is_none());
+
+    // A day-long outage keeps the receipt lookup and its binding in the drain report.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE gateway_cell_outages SET started_at = started_at - interval '26 hours'").execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE gateway_requests SET dispatched_at = dispatched_at - interval '26 hours',
+                     uncertain_at = uncertain_at - interval '26 hours' WHERE id = $1")
+        .bind(&unconfirmed).execute(&mut *tx).await.unwrap();
+    let backlog = db_queries::gateway_requests::binding_dependencies(&mut tx, 100).await.unwrap();
+    assert!(backlog.iter().any(|row| row.binding_digest == lookup_binding && row.phase == "submission_recovery"));
+    tx.rollback().await.unwrap();
+    sqlx::query("UPDATE gateway_requests SET uncertain_at = NULL, failed_at = now() WHERE id = $1").bind(&unconfirmed).execute(&pool).await.unwrap();
 
     let bindings: Vec<_> = [MEDIA, OTHER, OFFLINE].map(|name| (name.to_owned(), name.to_owned())).into();
     assert_eq!(cells::activate(&pool, None).await.unwrap(), Activation::Incomplete, "no connector has reported");
@@ -165,8 +205,8 @@ async fn scenario(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     db_queries::gateway_requests::expire_provider_work(&mut tx).await.unwrap();
     tx.commit().await.unwrap();
-    let failed: Vec<String> = sqlx::query_scalar("SELECT id FROM gateway_requests WHERE failed_at IS NOT NULL AND id <> $1")
-        .bind(&legacy).fetch_all(&pool).await.unwrap();
+    let failed: Vec<String> = sqlx::query_scalar("SELECT id FROM gateway_requests WHERE failed_at IS NOT NULL AND id <> ALL($1)")
+        .bind([&legacy, &unconfirmed].map(String::as_str)).fetch_all(&pool).await.unwrap();
     assert_eq!(failed, [expired]);
     assert_eq!(fixture.claimable(Some(&old), MEDIA).await, None, "an old epoch never sends");
     let mut claimed = vec![
@@ -177,4 +217,28 @@ async fn scenario(pool: PgPool) {
     sendable.sort();
     assert_eq!(claimed, sendable);
     assert_eq!(fixture.claimable(Some(&new), MEDIA).await, None);
+    assert_eq!(db::admission_control::primary_pause_state(&pool).await.unwrap(), Some(false));
+
+    // A second outage does not erase the first. Only the time between them counts.
+    let cutoff = async || -> i64 {
+        sqlx::query_scalar("SELECT round(extract(epoch FROM now() - gateway_queue_cutoff(now())) / 60)::bigint")
+            .fetch_one(&pool).await.unwrap()
+    };
+    assert_eq!(cutoff().await, 45);
+    sqlx::query("UPDATE gateway_cell_outages SET started_at = now() - interval '62 minutes', ended_at = now() - interval '32 minutes'")
+        .execute(&pool).await.unwrap();
+    let third = CellIdentity { cell_id: "cell-a".into(), epoch: 3 };
+    assert_eq!(cells::promote(&pool, &third, outage).await.unwrap(), Promotion::Promoted);
+    assert_eq!(cutoff().await, 75);
+    // A repeated failure during recovery extends the open outage without overlapping the last one.
+    let fourth = CellIdentity { cell_id: "cell-a".into(), epoch: 4 };
+    assert_eq!(cells::promote(&pool, &fourth, outage - Duration::minutes(10)).await.unwrap(), Promotion::Promoted);
+    assert_eq!(cutoff().await, 77);
+    // Both claimed requests are held, because no connector listed its jobs under this epoch.
+    assert_eq!(cells::activate(&pool, Some("fixture")).await.unwrap(), Activation::Activated { held: 2 });
+    assert_eq!(cutoff().await, 77);
+    // An outage that ended before the window no longer extends it.
+    sqlx::query("UPDATE gateway_cell_outages SET started_at = started_at - interval '5 hours', ended_at = ended_at - interval '5 hours'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(cutoff().await, 15);
 }

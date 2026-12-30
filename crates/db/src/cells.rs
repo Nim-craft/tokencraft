@@ -68,7 +68,7 @@ pub async fn ownership(conn: &mut PgConnection, identity: Option<&CellIdentity>)
 
 /// Hold the shared lock until the caller's transaction ends, so a promotion
 /// waits for sends that were already authorized under the previous epoch.
-pub(crate) async fn lock_active(conn: &mut PgConnection, identity: Option<&CellIdentity>) -> sqlx::Result<bool> {
+pub async fn lock_active(conn: &mut PgConnection, identity: Option<&CellIdentity>) -> sqlx::Result<bool> {
     sqlx::query("LOCK TABLE gateway_cell_ownership IN ACCESS SHARE MODE").execute(&mut *conn).await?;
     Ok(ownership(conn, identity).await? == Ownership::Active)
 }
@@ -136,10 +136,19 @@ pub async fn promote(
              recovery_started_at = now(), outage_ended_at = NULL WHERE singleton",
     )
     .bind(identity.epoch).bind(outage_started_at).execute(&mut *tx).await?;
-    // Keep accepted jobs inside their polling window while recovery runs.
+    // Keep every outage, because one request can wait through several. The time
+    // before the last activation is already excluded.
+    let excluded_from: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO gateway_cell_outages AS outage (started_at)
+         SELECT greatest($1, max(ended_at)) FROM gateway_cell_outages
+         ON CONFLICT ((true)) WHERE ended_at IS NULL
+         DO UPDATE SET started_at = least(outage.started_at, excluded.started_at)
+         RETURNING started_at",
+    )
+    .bind(outage_started_at).fetch_one(&mut *tx).await?;
     extend_poll_deadlines(&mut tx, match cell.recovery_started_at {
         Some(previous) if cell.is_recovering() => previous,
-        _ => outage_started_at,
+        _ => excluded_from,
     }).await?;
     record(&mut tx, identity.epoch, "promoted", serde_json::json!({
         "previous_epoch": cell.epoch, "outage_started_at": outage_started_at,
@@ -150,7 +159,8 @@ pub async fn promote(
 
 async fn extend_poll_deadlines(tx: &mut Transaction<'_, Postgres>, since: DateTime<Utc>) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE gateway_provider_runs p SET poll_deadline = p.poll_deadline + (now() - $1)
+        "UPDATE gateway_provider_runs p SET poll_deadline = p.poll_deadline
+             + make_interval(secs => extract(epoch FROM now() - $1)::double precision)
          FROM gateway_requests r WHERE r.id = p.request_id AND p.poll_deadline > $1
            AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0",
     )
@@ -285,6 +295,8 @@ pub async fn activate(pool: &PgPool, override_reason: Option<&str>) -> sqlx::Res
     .bind(&held).execute(&mut *tx).await?;
     extend_poll_deadlines(&mut tx, recovery_started_at).await?;
     sqlx::query("UPDATE gateway_cell_ownership SET mode = 'active', outage_ended_at = now() WHERE singleton")
+        .execute(&mut *tx).await?;
+    sqlx::query("UPDATE gateway_cell_outages SET ended_at = now() WHERE ended_at IS NULL")
         .execute(&mut *tx).await?;
     record(&mut tx, cell.epoch, "activated", serde_json::json!({
         "override_reason": override_reason, "held": held.len(), "orphans": report.orphans.len(),

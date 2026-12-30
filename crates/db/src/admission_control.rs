@@ -1,10 +1,11 @@
 use sqlx::{PgConnection, PgExecutor, PgPool, Result};
 
-/// A standby can expose a replayed value after the primary has changed state.
+/// Report the state that admissions see, including a recovering cell. A standby can
+/// expose a replayed value after the primary has changed state.
 pub async fn primary_pause_state<'e>(executor: impl PgExecutor<'e>) -> Result<Option<bool>> {
     sqlx::query_scalar(
-        "SELECT CASE WHEN NOT pg_is_in_recovery() THEN paused END
-         FROM public.gateway_admission_control WHERE singleton",
+        "SELECT CASE WHEN NOT pg_is_in_recovery() THEN control.paused OR cell.mode <> 'active' END
+         FROM public.gateway_admission_control control CROSS JOIN public.gateway_cell_ownership cell",
     )
     .fetch_one(executor)
     .await
