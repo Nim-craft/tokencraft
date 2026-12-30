@@ -29,6 +29,7 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
   const [readError, setReadError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [revoking, setRevoking] = useState<{ principal: string; token?: string }>();
   const [issued, setIssued] = useState<{ key: IssuedKey; name: string }>();
   const activeWrite = useRef<AbortController | null>(null);
   const { account_id, project_id } = scope;
@@ -41,6 +42,7 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
   }
 
   useEffect(() => {
+    setRevoking(undefined);
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(keyRequestTimeoutMs)]);
     projectsApi.credentials({ account_id, project_id }, signal).then((value) => {
@@ -58,6 +60,7 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(keyRequestTimeoutMs)]);
     activeWrite.current = controller;
+    setRevoking(undefined);
     setBusy(true);
     setError("");
     setNotice("");
@@ -219,14 +222,18 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
                               {current && !key.workload_binding && <Button type="button" variant="ghost" size="sm" disabled={disabled}
                                 onClick={() => void change((signal) => projectsApi.rotateKey(scope, principal.id, lifetime, signal, key.id),
                                   "Replacement token issued.", principal.name)}>Rotate token</Button>}
-                              {active && <Button type="button" variant="ghost" size="sm" disabled={disabled}
-                                onClick={() => {
-                                  if (window.confirm(`Revoke this token for ${principal.name}?`)) {
-                                    void change((signal) => projectsApi.revokeKey(scope, key.id, signal), "Token revoked.");
-                                  }
-                                }}>Revoke token</Button>}
+                              {active && revoking?.token !== key.id && <Button type="button" variant="ghost" size="sm" disabled={disabled}
+                                onClick={() => setRevoking({ principal: principal.id, token: key.id })}>Revoke token</Button>}
                             </div>
                           </div>
+                          {active && revoking?.principal === principal.id && revoking.token === key.id && (
+                            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
+                              <p className="mr-auto wrap-anywhere text-sm">Revoke <code>{key.key_prefix}…</code> for {principal.name}? Apps using this token will lose access. Other tokens will keep working.</p>
+                              <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => setRevoking(undefined)}>Keep token</Button>
+                              <Button type="button" variant="outline" size="sm" disabled={disabled}
+                                onClick={() => void change((signal) => projectsApi.revokeKey(scope, key.id, signal), "Token revoked.")}>Confirm revocation</Button>
+                            </div>
+                          )}
                           {active && (credentialId ? <div className="space-y-2 rounded-lg border border-border p-3">
                             <p className="font-medium text-fg">Exact token spending limit</p>
                             <MonthlyBudgetEditor target="credential" disabled={disabled} path={budgetPath} />
@@ -238,12 +245,15 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
                       );
                     })}
                   </ul>
-                  {!credentialId && !principal.revoked_at && <Button type="button" variant="ghost" size="sm" disabled={disabled}
-                    onClick={() => {
-                      if (window.confirm(`Revoke every token for ${principal.name}?`)) {
-                        void change((signal) => projectsApi.revokePrincipal(scope, principal.id, signal), `${principal.name} was revoked.`);
-                      }
-                    }}>Revoke all tokens</Button>}
+                  {!credentialId && !principal.revoked_at && (revoking?.principal === principal.id && !revoking.token
+                    ? <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
+                        <p className="mr-auto wrap-anywhere text-sm">Revoke {principal.name} and all its tokens? Every app using these tokens will lose access.</p>
+                        <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => setRevoking(undefined)}>Keep tokens</Button>
+                        <Button type="button" variant="outline" size="sm" disabled={disabled}
+                          onClick={() => void change((signal) => projectsApi.revokePrincipal(scope, principal.id, signal), `${principal.name} was revoked.`)}>Confirm revoking all tokens</Button>
+                      </div>
+                    : <Button type="button" variant="ghost" size="sm" disabled={disabled}
+                        onClick={() => setRevoking({ principal: principal.id })}>Revoke all tokens</Button>)}
                 </details>
               </li>
             );
