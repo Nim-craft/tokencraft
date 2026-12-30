@@ -230,7 +230,7 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
                             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
                               <p className="mr-auto wrap-anywhere text-sm">Revoke <code>{key.key_prefix}…</code> for {principal.name}? Apps using this token will lose access. Other tokens will keep working.</p>
                               <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => setRevoking(undefined)}>Keep token</Button>
-                              <Button type="button" variant="outline" size="sm" disabled={disabled}
+                              <Button type="button" variant="danger" size="sm" disabled={disabled}
                                 onClick={() => void change((signal) => projectsApi.revokeKey(scope, key.id, signal), "Token revoked.")}>Confirm revocation</Button>
                             </div>
                           )}
@@ -249,7 +249,7 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
                     ? <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
                         <p className="mr-auto wrap-anywhere text-sm">Revoke {principal.name} and all its tokens? Every app using these tokens will lose access.</p>
                         <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => setRevoking(undefined)}>Keep tokens</Button>
-                        <Button type="button" variant="outline" size="sm" disabled={disabled}
+                        <Button type="button" variant="danger" size="sm" disabled={disabled}
                           onClick={() => void change((signal) => projectsApi.revokePrincipal(scope, principal.id, signal), `${principal.name} was revoked.`)}>Confirm revoking all tokens</Button>
                       </div>
                     : <Button type="button" variant="ghost" size="sm" disabled={disabled}
