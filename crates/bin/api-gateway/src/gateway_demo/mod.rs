@@ -43,6 +43,7 @@ mod transcript;
 mod compatible_inference;
 pub(crate) mod embeddings;
 pub(crate) mod content_history;
+mod cell;
 mod chat_input;
 mod chat_limits;
 mod chat_presets;
@@ -550,7 +551,8 @@ pub(crate) fn startup_config(
             consumer_funding::validate_test_checkout_bindings(&catalog, runtime)?;
         }
     }
-    let readiness = Arc::new(readiness::Readiness::new(
+    let readiness = Arc::new(readiness::Readiness::with_cell(
+        cell::load()?,
         role,
         providers.is_some(),
         providers.as_ref().and_then(|runtime| runtime.artifact_storage.as_deref())
@@ -901,6 +903,12 @@ pub(crate) fn probe_router<S: Clone + Send + Sync + 'static>(config: &DemoConfig
         .layer(Extension(config.providers.clone()))
         .layer(Extension(config.read_capacity.clone()))
         .layer(axum::middleware::map_response(crate::middleware::cache_control::apply))
+}
+
+impl DemoConfig {
+    pub(crate) async fn verify_cell(&self, conn: &mut sqlx::PgConnection) -> anyhow::Result<()> {
+        cell::verify(conn, self.readiness.cell()).await
+    }
 }
 
 pub(crate) fn mount_api_routes(base: Router<AppState>, config: DemoConfig) -> Router<AppState> {

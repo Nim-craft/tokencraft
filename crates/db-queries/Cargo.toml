@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+db.workspace = true
 sqlx.workspace = true
 chrono.workspace = true
 serde.workspace = true
@@ -14,7 +15,6 @@ ids.workspace = true
 enums.workspace = true
 
 [dev-dependencies]
-db.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 id_core.workspace = true

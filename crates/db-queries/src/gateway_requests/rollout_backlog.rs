@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, Result};
 
 #[derive(sqlx::FromRow)]
@@ -15,17 +16,30 @@ pub async fn binding_dependencies(
     conn: &mut PgConnection,
     limit: i64,
 ) -> Result<Vec<BindingDependency>> {
+    // Rollout preflight also reads a database that has not reached migration 0216.
+    let tracks_outages: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure('public.gateway_queue_cutoff(timestamptz)') IS NOT NULL",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let (queue_cutoff, poll_clock): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(if tracks_outages {
+        "SELECT gateway_queue_cutoff(now()), gateway_poll_clock(now())"
+    } else {
+        "SELECT now() - interval '15 minutes', now()"
+    })
+    .fetch_one(&mut *conn)
+    .await?;
     sqlx::query_as(
         r#"WITH outstanding AS (
              SELECT r.adapter, r.offer_id, r.provider, p.upstream_model, p.binding_digest,
                     CASE
                       WHEN r.uncertain_at IS NULL AND r.dispatched_at IS NULL
                            AND p.request_payload IS NOT NULL
-                           AND LEAST(r.created_at, r.dispatch_after) > now() - interval '15 minutes'
+                           AND LEAST(r.created_at, r.dispatch_after) > $2
                         THEN 'queued'
                       WHEN r.uncertain_at IS NULL AND r.dispatched_at IS NOT NULL
                         THEN 'in_flight'
-                      WHEN p.recheck_requested_at IS NOT NULL AND p.poll_deadline > now()
+                      WHEN p.recheck_requested_at IS NOT NULL AND p.poll_deadline > $3
                         THEN 'in_flight'
                       WHEN r.adapter IN ('fal_queue', 'kinovi_queue', 'connector_queue')
                            AND r.content_removed_at IS NULL
@@ -45,7 +59,7 @@ pub async fn binding_dependencies(
                         THEN 'recheck_window'
                       WHEN r.adapter = 'connector_queue' AND r.content_removed_at IS NULL
                            AND r.uncertain_at IS NOT NULL AND p.upstream_handle IS NULL
-                           AND r.dispatched_at > now() - interval '15 minutes'
+                           AND r.dispatched_at > $2
                            AND p.error_code IN ('connector_submission_unconfirmed', 'submission_interrupted')
                            AND (p.connector_recovery_enabled OR EXISTS (
                              SELECT 1 FROM gateway_connector_completions completion
@@ -55,7 +69,8 @@ pub async fn binding_dependencies(
                     END AS phase
                FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
               WHERE num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
-                AND (r.uncertain_at IS NULL OR r.uncertain_at > now() - interval '25 hours')
+                AND (r.uncertain_at IS NULL OR r.uncertain_at >
+                     least(now() - interval '25 hours', $2))
            )
            SELECT phase, adapter, offer_id, provider, upstream_model, binding_digest, count(*) AS requests
              FROM outstanding WHERE phase IS NOT NULL
@@ -64,6 +79,8 @@ pub async fn binding_dependencies(
             LIMIT $1"#,
     )
     .bind(limit)
+    .bind(queue_cutoff)
+    .bind(poll_clock)
     .fetch_all(conn)
     .await
 }

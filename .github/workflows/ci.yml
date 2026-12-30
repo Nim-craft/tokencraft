@@ -364,6 +364,8 @@ jobs:
       - *extract-smoke-binaries
       - name: Verify connector receipt recovery after a worker restart
         run: python3 -B scripts/smoke_connector_recovery.py target/debug/api-gateway target/debug/admin-cli
+      - name: Recover a cell on a standby while its old worker keeps running
+        run: python3 -B scripts/smoke_cell_recovery.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify durable connector read backoff
         run: python3 -B scripts/smoke_connector_read_backoff.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify webhook acknowledgement and lease takeover

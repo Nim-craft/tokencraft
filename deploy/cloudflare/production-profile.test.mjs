@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeGateway, activeVersion, productionProfile, stripeProfile } from "./production-profile.mjs";
+import { activeGateway, activeVersion, cellIdentity, productionProfile, stripeProfile } from "./production-profile.mjs";
 
 const fal = { type: "plain_text", name: "TOKENCRAFT_PROVIDER_CATALOG",
   text: JSON.stringify({ version: 1, offers: [{ id: "fal_flux_schnell" }] }) };
@@ -29,6 +29,17 @@ test("release planning rejects invalid and ambiguous active gateway metadata", (
   assert.throws(() => activeGateway(worker([
     ...gateway, { type: "secret_text", name: "TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS" },
   ]), account), /unsupported TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS/);
+});
+
+test("a release keeps the cell identity set on the active Worker", () => {
+  const cell = [plain("TOKENCRAFT_CELL_ID", "studio"), plain("TOKENCRAFT_CELL_EPOCH", "2")];
+  assert.deepEqual(cellIdentity(worker([...gateway, ...cell])), { id: "studio", epoch: "2" });
+  assert.equal(cellIdentity(worker(gateway)), undefined);
+  for (const bindings of [[cell[0]], [cell[1]], [cell[0], plain("TOKENCRAFT_CELL_EPOCH", "0")],
+    [plain("TOKENCRAFT_CELL_ID", "studio\nINJECTED=1"), cell[1]]]) {
+    assert.throws(() => cellIdentity(worker(bindings)), /incomplete or invalid cell identity/);
+  }
+  assert.throws(() => cellIdentity(worker([...cell, cell[1]])), /unsupported TOKENCRAFT_CELL_EPOCH/);
 });
 
 test("preserve retains the modes in the active configuration", () => {

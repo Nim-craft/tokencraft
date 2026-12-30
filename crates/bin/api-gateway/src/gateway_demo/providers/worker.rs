@@ -60,7 +60,7 @@ pub(super) async fn run(
         }
 
         for _ in tasks.len()..MAX_PROVIDER_TASKS {
-            if !readiness.accepts_work() {
+            if !readiness.accepts_provider_reads() {
                 break;
             }
             let blocked = slots.blocked_destination();
@@ -72,6 +72,7 @@ pub(super) async fn run(
                 local_chat: &local_chat,
                 connectors: &connectors,
                 connector_recovery: &recovery,
+                cell: readiness.cell(),
             };
             let work = claim_work(&pool, &readiness, submit, &polling, &lookups, next_lane).await;
             readiness.provider_observed(work.is_ok());
@@ -212,7 +213,7 @@ async fn claim_work(
 ) -> sqlx::Result<Option<Work>> {
     let mut lane = preferred;
     for _ in 0..3 {
-        if !readiness.accepts_work() {
+        if !readiness.accepts_provider_reads() {
             return Ok(None);
         }
         let task = match lane {
@@ -220,7 +221,8 @@ async fn claim_work(
                 queued_runs::claim_queue_poll(pool, PollBindings { connectors: poll_connectors })
                     .await?.map(Work::Poll)
             }
-            Lane::Submit if !submit.local_chat.is_empty() || !submit.connectors.is_empty() => {
+            Lane::Submit if readiness.accepts_work()
+                && (!submit.local_chat.is_empty() || !submit.connectors.is_empty()) => {
                 gateway_requests::claim_provider_run(pool, submit, || readiness.accepts_work())
                     .await?.map(Work::Submit)
             }

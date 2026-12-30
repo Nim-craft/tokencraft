@@ -895,11 +895,11 @@ mod tests {
         advance(&pool, &wallet).await.unwrap();
         assert_eq!(reservations.load(Ordering::SeqCst), 2);
         let run = claim_provider_run(&pool, SubmitBindings {
-            local_chat: &[], connectors: &[binding], connector_recovery: &[],
+            local_chat: &[], connectors: &[binding], connector_recovery: &[], cell: None,
         }, || true).await.unwrap().unwrap();
         assert_eq!(run.request_id, request.as_str());
         let authorized = begin_provider_submission(&pool, &run, DispatchAuthorization {
-            organization: 0, project: 0, alternate_estimated_usd_nanos: None, credential_model: None,
+            organization: 0, project: 0, alternate_estimated_usd_nanos: None, credential_model: None, cell: None,
         }).await.unwrap();
         assert!(authorized, "the shared-wallet hold authorizes the provider send");
         sqlx::query(

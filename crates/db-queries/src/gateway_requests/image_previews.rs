@@ -22,7 +22,7 @@ pub async fn read<'e>(
         r#"SELECT r.client_ref, p.binding_digest, p.upstream_handle AS handle,
                   r.quote #>> '{candidates,0,applied_aspect_ratio}' AS "aspect_ratio?",
                   (num_nonnulls(r.succeeded_at, r.failed_at, r.uncertain_at, r.canceled_at, r.content_removed_at) = 0
-                    AND (p.poll_deadline IS NULL OR p.poll_deadline > statement_timestamp())) AS "active!"
+                    AND (p.poll_deadline IS NULL OR p.poll_deadline > (SELECT gateway_poll_clock(statement_timestamp())))) AS "active!"
            FROM gateway_requests r
            JOIN gateway_provider_runs p ON p.request_id = r.id
            WHERE r.id = $1 AND r.account_id = $2 AND r.project_id = $3

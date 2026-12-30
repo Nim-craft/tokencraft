@@ -58,6 +58,9 @@ BEGIN
         RETURN NULL;
     END IF;
     SELECT paused INTO is_paused FROM public.gateway_admission_control WHERE singleton;
+    IF to_regclass('public.gateway_cell_ownership') IS NOT NULL THEN
+        SELECT is_paused OR mode <> 'active' INTO is_paused FROM public.gateway_cell_ownership WHERE singleton;
+    END IF;
     IF is_paused IS NULL THEN
         RETURN NULL;
     END IF;
@@ -411,7 +414,8 @@ BEGIN
                        'public.gateway_dispatch_controls'::regclass, 'public.gateway_queue_cooldowns'::regclass,
                        'public.gateway_connector_completions'::regclass,
                        'public.workflow_runs'::regclass, 'public.gateway_webhook_deliveries'::regclass,
-                       'public.gateway_export_events'::regclass, to_regclass('public.gateway_admission_control')
+                       'public.gateway_export_events'::regclass, to_regclass('public.gateway_admission_control'),
+                       to_regclass('public.gateway_cell_ownership')
                    ]) AS relation(ref)
                    WHERE has_any_column_privilege(oid, relation.ref, 'SELECT,INSERT,UPDATE')
                       OR has_table_privilege(oid, relation.ref, 'DELETE,TRUNCATE,TRIGGER')

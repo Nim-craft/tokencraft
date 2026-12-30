@@ -63,8 +63,8 @@ async fn reschedule(
                  WHERE retry->>'kind' IS DISTINCT FROM 'offer_fallback'
                    AND retry#>>'{decision,offer_id}' = $4::text
                )
-               AND statement_timestamp() + $3::integer * interval '1 millisecond'
-                   < r.created_at + interval '15 minutes'
+               AND r.created_at
+                   > (SELECT gateway_queue_cutoff(statement_timestamp())) + $3::integer * interval '1 millisecond'
              RETURNING r.id, r.estimated_usd_nanos
          )
          UPDATE gateway_provider_runs p SET lease_until = NULL,

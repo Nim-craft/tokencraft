@@ -205,7 +205,8 @@ jobs:
             node deploy/cloudflare/production-profile.mjs active-version)
           npx --offline --yes "wrangler@$WRANGLER_VERSION" versions view "$version" --name tokencraft-console --json > "$version_file"
           settings=$(node deploy/cloudflare/production-profile.mjs "$INFERENCE_PROFILE" "$STRIPE_CHECKOUT" < "$version_file")
-          printf 'TOKENCRAFT_EXPECTED_WORKER_VERSION=%s\n%s\n' "$version" "$settings" >> "$GITHUB_ENV"
+          cell=$(node deploy/cloudflare/production-profile.mjs cell-identity < "$version_file")
+          printf 'TOKENCRAFT_EXPECTED_WORKER_VERSION=%s\n%s\n%s\n' "$version" "$settings" "$cell" >> "$GITHUB_ENV"
           if [[ "$GITHUB_EVENT_NAME" == workflow_run || "$gateway_revision" != "$RELEASE_REVISION" ]]; then
             active_gateway=$(node deploy/cloudflare/production-profile.mjs active-gateway < "$version_file")
             live_revision=$(jq -er '.revision' <<< "$active_gateway")

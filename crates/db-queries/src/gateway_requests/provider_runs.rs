@@ -117,7 +117,7 @@ pub(super) async fn finish_provider_run_in(
          FROM gateway_provider_runs p
          WHERE r.id = $1 AND p.request_id = r.id AND p.lease_until = $3
            AND p.lease_until > clock_timestamp()
-           AND (p.poll_deadline IS NULL OR p.poll_deadline > clock_timestamp())
+           AND (p.poll_deadline IS NULL OR p.poll_deadline > (SELECT gateway_poll_clock(clock_timestamp())))
            AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
            AND (r.uncertain_at IS NULL OR (p.recheck_requested_at IS NOT NULL AND p.poll_deadline IS NOT NULL))
          RETURNING r.account_id, r.adapter, p.chat_session_digest",
@@ -228,7 +228,7 @@ pub async fn expire_provider_work(tx: &mut Transaction<'_, Postgres>) -> sqlx::R
              END AS action
            FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
            CROSS JOIN LATERAL (SELECT
-               least(r.created_at, r.dispatch_after) <= statement_timestamp() - interval '15 minutes' AS expired
+               least(r.created_at, r.dispatch_after) <= (SELECT gateway_queue_cutoff(statement_timestamp())) AS expired
            ) queue
            WHERE r.id = ANY($1::text[]) AND (
              r.canceled_at IS NOT NULL OR (

@@ -20,6 +20,7 @@ use super::Security;
 use crate::{error::{ApiError, ApiResult}, middleware::AuthContext, state::AppState};
 use crate::gateway_demo::{
     catalog::{digest, valid_identifier},
+    cell,
     providers::connector::{valid_origin, validate_token_env},
 };
 
@@ -38,6 +39,7 @@ pub(super) struct Binding {
     parsed: Manifest,
     origin: Url,
     authorization: header::HeaderValue,
+    cell: header::HeaderMap,
     client: Client,
 }
 
@@ -257,7 +259,8 @@ fn build_binding(config: BindingConfig, location: &Path) -> anyhow::Result<Bindi
         .build()?;
     Ok(Binding {
         name: config.name, digest: identity, account: config.account, projects: config.projects,
-        drain_only: config.drain_only, manifest, parsed, origin, authorization, client,
+        drain_only: config.drain_only, manifest, parsed, origin, authorization,
+        cell: cell::headers(cell::load()?.as_ref()), client,
     })
 }
 
@@ -375,6 +378,7 @@ impl Binding {
         let mut url = self.origin.clone();
         url.set_path(path);
         self.client.request(method, url).header(header::AUTHORIZATION, self.authorization.clone())
+            .headers(self.cell.clone())
     }
 
     async fn verify(&self) -> bool {
@@ -469,6 +473,24 @@ mod tests {
         let soundtrack_revisions: BTreeSet<_> = manifest.1.tools.iter()
             .filter(|tool| tool.id == "video.attach_audio").map(|tool| tool.revision).collect();
         assert_eq!(soundtrack_revisions, BTreeSet::from([1, 2]));
+    }
+
+    #[test]
+    fn submissions_identify_the_cell_to_a_pinned_runner() {
+        let (manifest, parsed) = checked_manifest(include_bytes!(
+            "../../../../../../plugins/tools/media/manifest.json"
+        )).unwrap();
+        let identity = db::cells::CellIdentity { cell_id: "cell-a".into(), epoch: 2 };
+        let binding = Binding {
+            name: "media".into(), digest: String::new(), account: AccountId::generate(), projects: BTreeSet::new(),
+            drain_only: false, manifest, parsed, origin: Url::parse("http://127.0.0.1:8094/").unwrap(),
+            authorization: header::HeaderValue::from_static("Bearer fixture"), cell: cell::headers(Some(&identity)),
+            client: Client::new(),
+        };
+        let request = binding.request(reqwest::Method::POST, "/v1/jobs").build().unwrap();
+        assert_eq!(request.headers()["x-tokencraft-cell"], "cell-a");
+        assert_eq!(request.headers()["x-tokencraft-cell-epoch"], "2");
+        assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
     }
 
     #[test]

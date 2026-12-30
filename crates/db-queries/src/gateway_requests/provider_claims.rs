@@ -3,6 +3,7 @@ use ids::{AccountId, GatewayProjectId};
 use sqlx::{PgConnection, PgPool};
 
 use super::queue_turns::QueueLane;
+use crate::gateway_cells::{self, CellIdentity};
 
 pub struct ClaimedProviderRun {
     pub request_id: String,
@@ -40,6 +41,7 @@ pub struct SubmitBindings<'a> {
     pub local_chat: &'a [String],
     pub connectors: &'a [String],
     pub connector_recovery: &'a [String],
+    pub cell: Option<&'a CellIdentity>,
 }
 
 pub async fn claim_provider_run(
@@ -51,6 +53,9 @@ pub async fn claim_provider_run(
     let Some(mut tx) = lane.begin(pool).await? else {
         return Ok(None);
     };
+    if !gateway_cells::lock_active(&mut tx, bindings.cell).await? {
+        return Ok(None);
+    }
     let mut deferred_scopes = Vec::new();
     loop {
         // Limit before trying the shared advisory lock. The sorted scan
@@ -73,8 +78,8 @@ pub async fn claim_provider_run(
                      OR (r.adapter = 'connector_queue' AND p.binding_digest = ANY($2::text[])))
                    AND r.dispatched_at IS NULL AND r.canceled_at IS NULL AND r.failed_at IS NULL
                    AND r.dispatch_after <= statement_timestamp()
-                   AND r.dispatch_after > statement_timestamp() - interval '15 minutes'
-                   AND r.created_at > statement_timestamp() - interval '15 minutes'
+                   AND r.dispatch_after > (SELECT gateway_queue_cutoff(statement_timestamp()))
+                   AND r.created_at > (SELECT gateway_queue_cutoff(statement_timestamp()))
                    AND p.request_payload IS NOT NULL
                    AND (cardinality($4::bigint[]) = 0 OR scope.lock_key IS NULL OR scope.lock_key <> ALL($4))
                    AND NOT EXISTS (

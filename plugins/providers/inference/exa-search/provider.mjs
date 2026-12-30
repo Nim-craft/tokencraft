@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { opendir } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { cellRecovery } from '../cell-recovery.mjs';
 import { fileQueueState } from '../queue-state.mjs';
 import { serviceAuthorization } from '../openrouter/service-auth.mjs';
 
@@ -160,7 +161,7 @@ function send(response, status, value) {
 }
 
 export async function exaSearchServer({
-  state, encryptionKey, token, apiKey, domains, operation = 'web_search',
+  state, journal, encryptionKey, token, apiKey, domains, operation = 'web_search',
   model = operation === 'web_fetch' ? 'exa-contents' : 'exa-lite', apiOrigin = 'https://api.exa.ai',
 }) {
   if (!['web_search', 'web_fetch'].includes(operation)) throw new Error('configure a supported Exa operation');
@@ -173,13 +174,15 @@ export async function exaSearchServer({
   if (typeof state !== 'string' || !state.trim()) throw new Error('configure a private search state directory');
   const base = origin(apiOrigin);
   const authorize = serviceAuthorization(token);
-  const journal = await fileQueueState(state);
+  journal ??= await fileQueueState(state);
+  const cells = cellRecovery(journal, ({ status }) => status === 'succeeded' ? 'accepted'
+    : ['rejected', 'not_sent'].includes(status) ? 'not_sent' : 'unresolved');
   const reviewed = new Set(domains);
   const key = Buffer.from(encryptionKey, 'hex');
   const active = new Set();
   let receiving = 0;
 
-  async function submit(id, input, approved) {
+  async function submit(id, input, approved, refuse) {
     const identity = fetchPage ? [model, input.url]
       : [model, input.query, input.limit, input.included?.slice().sort(), input.excluded.slice().sort()];
     const fingerprint = createHmac('sha256', key).update(fetchPage ? 'exa-fetch-intent-v1\0' : 'exa-search-intent-v1\0')
@@ -190,18 +193,25 @@ export async function exaSearchServer({
       return { status: record.status };
     };
     const prior = await journal.load(id);
-    if (prior) return replay(prior);
+    const unsent = prior?.status === 'not_sent' && prior.fingerprint === fingerprint;
+    if (prior && !unsent) return replay(prior);
     if (!approved) return { status: 'rejected' };
     if (active.has(id)) return { status: 'uncertain' };
     if (active.size >= maxConcurrent) return { status: 'unavailable', retry_after_ms: 1000 };
     active.add(id);
-    const claim = { fingerprint, status: 'uncertain' };
+    const claim = { fingerprint, status: 'uncertain', model, createdAt: Date.now() };
     try {
       try {
-        await journal.save(id, claim, { create: true });
+        await journal.save(id, claim, { create: !unsent });
       } catch (error) {
         if (error.code === 'EEXIST') return replay(await journal.load(id));
         throw error;
+      }
+      const refusal = await refuse();
+      if (refusal) {
+        // Nothing was sent. Let the current cell use this request ID.
+        await journal.save(id, { ...claim, status: 'not_sent' });
+        return { refusal };
       }
       const response = await fetch(new URL(fetchPage ? '/contents' : '/search', base), {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(supplierTimeoutMs),
@@ -242,7 +252,8 @@ export async function exaSearchServer({
         if (!entry.isFile() || !requestId.test(id) || active.has(id)) continue;
         const record = await journal.load(id);
         if (record?.result && record.result.expires <= Date.now()) {
-          await journal.save(id, { fingerprint: record.fingerprint, status: record.status });
+          const { result, ...remaining } = record;
+          await journal.save(id, remaining);
         }
       }
     } catch {
@@ -255,7 +266,11 @@ export async function exaSearchServer({
       if (!authorize(request) || request.headers['x-tokencraft-upstream-key'] !== undefined) {
         return send(response, 401, { error: 'unauthorized' });
       }
+      if (await cells.list(request, response)) return;
       if (request.method === 'POST' && request.url === '/v1/jobs') {
+        const refuse = () => cells.refuse(request);
+        const refusal = await refuse();
+        if (refusal) return send(response, refusal.status, { error: refusal.error });
         const keys = request.headersDistinct['idempotency-key'];
         if (keys?.length !== 1 || !requestId.test(keys[0])) return send(response, 400, { error: 'invalid search job' });
         const [id] = keys;
@@ -268,7 +283,9 @@ export async function exaSearchServer({
         finally { receiving -= 1; }
         const input = inputFor(job, id, model, operation, reviewed);
         if (!input) return reply({ status: 'rejected' });
-        return reply(await submit(id, input, fetchPage || allowedFor(input, reviewed)));
+        const outcome = await submit(id, input, fetchPage || allowedFor(input, reviewed), refuse);
+        if (outcome.refusal) return send(response, outcome.refusal.status, { error: outcome.refusal.error });
+        return reply(outcome);
       }
       const lookup = /^\/v1\/jobs\/by-request\/(req_[A-Za-z0-9]{26})$/.exec(request.url ?? '');
       if (request.method === 'GET' && lookup) {

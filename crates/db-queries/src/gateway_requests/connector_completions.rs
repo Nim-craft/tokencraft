@@ -47,8 +47,8 @@ pub async fn receive(pool: &PgPool, request: &GatewayRequestId, binding: Option<
                       AND (dispatched_at IS NULL OR last_started_at < dispatched_at)
                  THEN last_started_at END AS recover_dispatch
              FROM current_run
-             WHERE poll_deadline > clock_timestamp() OR (
-                 needs_lookup AND coalesce(dispatched_at, last_started_at) > clock_timestamp() - interval '15 minutes'
+             WHERE poll_deadline > (SELECT gateway_poll_clock(clock_timestamp())) OR (
+                 needs_lookup AND coalesce(dispatched_at, last_started_at) > (SELECT gateway_queue_cutoff(clock_timestamp()))
              )
          ), received AS (
              INSERT INTO gateway_connector_completions AS c (request_id, received_at, next_lookup_at)
@@ -62,7 +62,7 @@ pub async fn receive(pool: &PgPool, request: &GatewayRequestId, binding: Option<
                  uncertain_at = clock_timestamp()
              FROM eligible JOIN received ON received.request_id = eligible.id
              WHERE r.id = eligible.id AND eligible.recover_dispatch IS NOT NULL
-               AND eligible.recover_dispatch > clock_timestamp() - interval '15 minutes'
+               AND eligible.recover_dispatch > (SELECT gateway_queue_cutoff(clock_timestamp()))
              RETURNING r.id
          )
          UPDATE gateway_provider_runs p SET
@@ -106,12 +106,12 @@ pub async fn claim_lookup(pool: &PgPool, bindings: &[String]) -> sqlx::Result<Op
              FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
              LEFT JOIN gateway_connector_completions c ON c.request_id = r.id
              WHERE r.adapter = 'connector_queue'
-               AND p.receipt_lookup_anchor > statement_timestamp() - interval '15 minutes'
-               AND r.uncertain_at > statement_timestamp() - interval '15 minutes'
+               AND p.receipt_lookup_anchor > (SELECT gateway_queue_cutoff(statement_timestamp()))
+               AND r.uncertain_at > (SELECT gateway_queue_cutoff(statement_timestamp()))
                AND (c.next_lookup_at IS NULL OR c.next_lookup_at <= statement_timestamp())
                AND p.binding_digest = ANY($1) AND p.upstream_handle IS NULL
                AND p.error_code IN ('connector_submission_unconfirmed', 'submission_interrupted')
-               AND r.dispatched_at > statement_timestamp() - interval '15 minutes'
+               AND r.dispatched_at > (SELECT gateway_queue_cutoff(statement_timestamp()))
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at, r.content_removed_at) = 0
              ORDER BY coalesce(c.next_lookup_at, r.uncertain_at), r.id
              LIMIT 1 FOR UPDATE OF r SKIP LOCKED
@@ -131,11 +131,12 @@ pub async fn claim_lookup(pool: &PgPool, bindings: &[String]) -> sqlx::Result<Op
     .await
 }
 
-/// Preserve the original receipt lookup window and fence the delay by its current lease.
+/// Keep the full supplier delay and fence it by the current lease. The claim stops
+/// lookups when the receipt window ends.
 pub async fn defer_lookup(pool: &PgPool, lookup: &Lookup, delay_ms: i32) -> sqlx::Result<()> {
     sqlx::query!(
         "WITH locked AS (
-             SELECT r.id, r.dispatched_at, r.uncertain_at
+             SELECT r.id
              FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
              WHERE r.id = $1 AND r.adapter = 'connector_queue'
                AND r.uncertain_at IS NOT NULL AND r.dispatched_at IS NOT NULL
@@ -143,10 +144,8 @@ pub async fn defer_lookup(pool: &PgPool, lookup: &Lookup, delay_ms: i32) -> sqlx
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at, r.content_removed_at) = 0
              FOR UPDATE OF r
          )
-         UPDATE gateway_connector_completions c SET next_lookup_at = least(
-             greatest(c.next_lookup_at, statement_timestamp() + $4::integer * interval '1 millisecond'),
-             locked.dispatched_at + interval '15 minutes', locked.uncertain_at + interval '15 minutes'
-         )
+         UPDATE gateway_connector_completions c SET next_lookup_at =
+             greatest(c.next_lookup_at, statement_timestamp() + $4::integer * interval '1 millisecond')
          FROM locked WHERE c.request_id = locked.id AND c.next_lookup_at = $3
            AND c.next_lookup_at > clock_timestamp()",
         lookup.request_id,
@@ -171,7 +170,7 @@ pub async fn reconcile(pool: &PgPool, lookup: &Lookup, handle: &str) -> sqlx::Re
              WHERE r.id = $1 AND p.binding_digest = $2 AND p.upstream_handle IS NULL
                AND p.error_code IN ('connector_submission_unconfirmed', 'submission_interrupted')
                AND c.next_lookup_at = $3 AND c.next_lookup_at > clock_timestamp()
-               AND r.uncertain_at IS NOT NULL AND r.dispatched_at > clock_timestamp() - interval '15 minutes'
+               AND r.uncertain_at IS NOT NULL AND r.dispatched_at > (SELECT gateway_queue_cutoff(clock_timestamp()))
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at, r.content_removed_at) = 0
                AND NOT EXISTS (SELECT 1 FROM gateway_provider_runs t WHERE t.binding_digest = $2
                    AND t.upstream_handle = $4 AND t.accepted_at IS NOT NULL)

@@ -21,6 +21,7 @@ pub async fn set_instance_staff(pool: &PgPool, user_id: &str, is_staff: bool) ->
 }
 
 pub mod admission_control;
+pub mod cells;
 mod schema;
 pub use schema::{initialize_demo, migrations_current, schema_status, SchemaState, SchemaStatus};
 

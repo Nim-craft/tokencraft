@@ -4,10 +4,12 @@ SET LOCAL statement_timeout = '2000ms';
 SELECT NOT pg_is_in_recovery() AS database_primary \gset
 \set observed_admissions_paused null
 \if :database_primary
-SELECT coalesce(has_table_privilege(to_regclass('public.gateway_admission_control'), 'SELECT'), false)
+SELECT coalesce(has_table_privilege(to_regclass('public.gateway_admission_control'), 'SELECT')
+    AND has_table_privilege(to_regclass('public.gateway_cell_ownership'), 'SELECT'), false)
     AS can_read_admission_pause \gset
 \if :can_read_admission_pause
-SELECT coalesce((SELECT paused::text FROM public.gateway_admission_control WHERE singleton), 'null')
+SELECT coalesce((SELECT (control.paused OR cell.mode <> 'active')::text
+    FROM public.gateway_admission_control control CROSS JOIN public.gateway_cell_ownership cell), 'null')
     AS observed_admissions_paused \gset
 \endif
 \endif

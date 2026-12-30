@@ -38,6 +38,17 @@ export function activeGateway(version, accountId) {
   return { revision, image, disabled: disabled === "true" };
 }
 
+// An operator sets the epoch on the Worker during promotion, so a release reads it back.
+export function cellIdentity(version) {
+  const id = plainBinding(version, "TOKENCRAFT_CELL_ID");
+  const epoch = plainBinding(version, "TOKENCRAFT_CELL_EPOCH");
+  if (id === undefined && epoch === undefined) return undefined;
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id ?? "") || !/^[1-9][0-9]{0,15}$/.test(epoch ?? "")) {
+    throw new Error("The active Worker has an incomplete or invalid cell identity");
+  }
+  return { id, epoch };
+}
+
 export function productionProfile(mode, version) {
   if (mode === "none") return { fal: false, artcraft: false };
   if (mode === "fal") return { fal: true, artcraft: false };
@@ -95,6 +106,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       console.log(activeVersion(JSON.parse(readFileSync(0, "utf8"))));
     } else if (mode === "active-gateway") {
       console.log(JSON.stringify(activeGateway(JSON.parse(readFileSync(0, "utf8")), process.env.CLOUDFLARE_ACCOUNT_ID)));
+    } else if (mode === "cell-identity") {
+      const cell = cellIdentity(JSON.parse(readFileSync(0, "utf8")));
+      if (cell) console.log(`TOKENCRAFT_CELL_ID=${cell.id}\nTOKENCRAFT_CELL_EPOCH=${cell.epoch}`);
     } else {
       const version = mode === "preserve" || stripeMode === "preserve"
         ? JSON.parse(readFileSync(0, "utf8"))

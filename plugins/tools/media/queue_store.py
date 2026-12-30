@@ -21,6 +21,10 @@ class Capacity(ValueError):
     pass
 
 
+class StaleCell(ValueError):
+    pass
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runner_pack (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -44,6 +48,10 @@ CREATE TABLE IF NOT EXISTS inputs (
     sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     PRIMARY KEY(request_id, slot)
+);
+CREATE TABLE IF NOT EXISTS cell_fences (
+    cell_id TEXT PRIMARY KEY,
+    epoch INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS queued_requests ON requests(status, created_at);
 CREATE INDEX IF NOT EXISTS retained_requests ON requests(status, updated_at);
@@ -172,10 +180,31 @@ class Store:
             db.execute("INSERT INTO inputs VALUES (?, ?, ?, ?)", (request_id, slot, digest, size))
             db.execute("UPDATE requests SET updated_at = ? WHERE id = ?", (now, request_id))
 
-    def submit(self, request_id: str, payload: dict, *, source_free: bool = False) -> str | None:
+    @staticmethod
+    def _raise_fence(db, cell: tuple[str, int] | None):
+        """Record the highest epoch seen for a cell and refuse an older one."""
+        if cell is None:
+            return
+        recorded = db.execute("SELECT epoch FROM cell_fences WHERE cell_id = ?", (cell[0],)).fetchone()
+        if recorded and recorded["epoch"] > cell[1]:
+            raise StaleCell("a newer copy of this cell owns the connector")
+        db.execute("INSERT INTO cell_fences VALUES (?, ?) ON CONFLICT(cell_id) DO UPDATE SET epoch = excluded.epoch",
+                   cell)
+
+    def jobs(self, cell: tuple[str, int], since: int, after: str, limit: int = 500):
+        with self.write() as db:
+            self._raise_fence(db, cell)
+            return db.execute(
+                """SELECT id, created_at, handle, payload FROM requests
+                   WHERE id > ? AND created_at >= ? ORDER BY id LIMIT ?""", (after, since, limit),
+            ).fetchall()
+
+    def submit(self, request_id: str, payload: dict, *, source_free: bool = False,
+               cell: tuple[str, int] | None = None) -> str | None:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         fingerprint = sha256(canonical.encode()).hexdigest()
         with self.write() as db:
+            self._raise_fence(db, cell)
             request = db.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             if request and request["handle"]:
                 if request["fingerprint"] != fingerprint:

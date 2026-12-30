@@ -13,8 +13,10 @@ name = "admin_cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "config",
  "db",
+ "serde_json",
  "tokio",
 ]
 
@@ -617,7 +619,10 @@ name = "db"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "log",
+ "serde",
+ "serde_json",
  "sqlx",
  "tokio",
 ]

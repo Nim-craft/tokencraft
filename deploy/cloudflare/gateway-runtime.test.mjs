@@ -57,6 +57,14 @@ test("disabling BYOK and Workflows reaches the gateway and selects a fresh insta
   assert.notEqual(await gatewayName(disabled), await gatewayName(runtime));
 });
 
+test("a cell epoch reaches the gateway, selects a fresh instance, and requires a cell ID", async () => {
+  const named = { ...runtime, TOKENCRAFT_CELL_ID: "fixture-cell", TOKENCRAFT_CELL_EPOCH: "1" };
+  const { processEnv } = gatewayRuntime(named);
+  assert.deepEqual([processEnv.TOKENCRAFT_CELL_ID, processEnv.TOKENCRAFT_CELL_EPOCH], ["fixture-cell", "1"]);
+  assert.notEqual(await gatewayName(named), await gatewayName({ ...named, TOKENCRAFT_CELL_EPOCH: "2" }));
+  assert.throws(() => gatewayRuntime({ ...runtime, TOKENCRAFT_CELL_EPOCH: "1" }), /together/);
+});
+
 test("MCP registration reaches the gateway and selects a fresh instance", async () => {
   const clients = JSON.stringify([{
     client_id: "fixture-mcp",
