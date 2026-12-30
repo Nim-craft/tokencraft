@@ -344,43 +344,8 @@ export type ApiImageQuality = "low" | "medium" | "high" | "auto";
 export type ApiOutputFormat = "png" | "jpeg" | "webp";
 export type ApiInputFidelity = "low" | "high";
 
-/** Image parameters retained in legacy job history. */
-export type ImageGenerationParams = {
-  account_id: string;
-  prompt: string;
-  /** `file_…` ids (from uploadFile) or public https URLs. */
-  image_inputs?: string[];
-  mask?: string | null;
-  /** 1–10; each image is generated independently (partial completion). */
-  n?: number;
-  size?: ApiImageSize;
-  quality?: ApiImageQuality;
-  output_format?: ApiOutputFormat;
-  input_fidelity?: ApiInputFidelity;
-  /** Validate, price, and log the exact provider payload — but never send. The job lands
-   * terminal (`canceled` / failure_code `dry_run`) and costs nothing. */
-  dry_run?: boolean;
-};
-
 export type ApiVideoResolution = "720p" | "1080p" | "4k";
 export type ApiVideoAspectRatio = "16:9" | "9:16";
-
-/** Video parameters retained in legacy job history. */
-export type VideoGenerationParams = {
-  account_id: string;
-  prompt: string;
-  negative_prompt?: string | null;
-  /** Image-to-video conditioning frame: a `file_…` id (from uploadFile) or a public
-   * https URL. */
-  image_input?: string | null;
-  /** 1–10; one provider operation per video (partial completion). */
-  n?: number;
-  resolution?: ApiVideoResolution;
-  /** 4, 6, or 8. 1080p/4K forces 8 (coerced and reported). */
-  duration_seconds?: number;
-  aspect_ratio?: ApiVideoAspectRatio;
-  dry_run?: boolean;
-};
 
 export type ApiJobOutput = { index: number; kind: string; url: string; mime: string; bytes: number };
 

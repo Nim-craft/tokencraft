@@ -637,10 +637,6 @@ export const MODEL_BY_SLUG: Record<string, Model> = Object.fromEntries(MODELS.ma
 
 export const PROVIDERS = Array.from(new Set(MODELS.map((m) => m.provider))).sort();
 
-export function modelsByModality(modality: Modality) {
-  return MODELS.filter((m) => m.modality === modality);
-}
-
 /** Human-friendly price line, e.g. "$0.02 / image" or "$5.00 / 1M input tokens". */
 export function priceLabel(p: Price): string {
   const money = `$${p.usd.toFixed(p.usd < 0.1 ? 3 : 2)}`;
