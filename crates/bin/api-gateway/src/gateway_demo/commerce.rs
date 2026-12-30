@@ -20,7 +20,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{
     access::{Access, ScopeQuery},
-    consumer_funding,
+    funding_access,
     readiness::Readiness,
     requests::valid_idempotency_key,
 };
@@ -478,9 +478,9 @@ struct CheckoutOwner {
 
 impl CheckoutOwner {
     async fn resolve(state: &AppState, auth: AuthContext, query: ScopeQuery) -> ApiResult<Self> {
-        let access = consumer_funding::session_access(state, auth.clone(), query).await?;
+        let access = funding_access::session_access(state, auth.clone(), query).await?;
         let mut conn = state.pool.acquire().await?;
-        if !consumer_funding::owner_scope(&mut conn, access.scope(), &access.actor_id, true).await? {
+        if !funding_access::owner_scope(&mut conn, access.scope(), &access.actor_id, true).await? {
             return Err(owner_required());
         }
         Ok(Self { access, auth })

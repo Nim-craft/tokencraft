@@ -14,14 +14,14 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 
 use super::{
-    access::{self, Access, GatewayCaller, Permission, ScopeQuery},
+    access::{self, Access, ScopeQuery},
     availability::{AvailabilityInput, RouteAvailability},
     catalog::{
         Adapter, Catalog, ModelQuote, Offer, Pricing, Provider, digest,
         public_model_id,
     },
     catalog_refresh::CatalogStore,
-    craft_wallet::{UNITS_PER_NANO_USD, parse_usd_units},
+    funding_access::{owner_required, owner_scope, session_access},
     chat_input::{Message, Role},
     handlers,
     projects::audit,
@@ -34,9 +34,28 @@ use super::{
 };
 use crate::{
     error::{ApiError, ApiResult},
-    middleware::{AuthContext, Caller},
+    middleware::AuthContext,
     state::AppState,
 };
+
+const UNITS_PER_NANO_USD: u128 = 10u128.pow(15);
+const UNITS_PER_USD: u128 = 10u128.pow(24);
+
+fn parse_usd_units(value: &str) -> Option<u128> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty() || whole.len() > 14 || fraction.len() > 24
+        || (fraction.is_empty() && value.ends_with('.'))
+        || !whole.bytes().chain(fraction.bytes()).all(|digit| digit.is_ascii_digit())
+    {
+        return None;
+    }
+    let fractional_units = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u128>().ok()? * 10u128.pow(24 - fraction.len() as u32)
+    };
+    Some(whole.parse::<u128>().ok()? * UNITS_PER_USD + fractional_units)
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -207,44 +226,6 @@ pub(super) fn validate_test_checkout_bindings(catalog: &Catalog, runtime: &Provi
             "test checkout requires loopback managed connector bindings");
     }
     Ok(())
-}
-
-pub(super) async fn owner_scope(
-    conn: &mut PgConnection,
-    scope: RequestScope<'_>,
-    user: &str,
-    require_personal: bool,
-) -> ApiResult<bool> {
-    let user = access::parse_id(user, "user")?;
-    Ok(db_queries::gateway_projects::is_owner_default_project(
-        conn,
-        scope.account,
-        scope.project,
-        &user,
-        require_personal,
-    )
-    .await?)
-}
-
-fn owner_required() -> ApiError {
-    ApiError::Forbidden("Connected providers require the owner's personal default project.".into())
-}
-
-pub(super) async fn session_access(
-    state: &AppState,
-    auth: AuthContext,
-    query: ScopeQuery,
-) -> ApiResult<Access> {
-    if auth.is_impersonation() {
-        return Err(owner_required());
-    }
-    access::resolve(
-        state,
-        GatewayCaller::Account(Caller::Session(auth)),
-        query,
-        Permission::SubmitRequests,
-    )
-    .await
 }
 
 fn paused() -> ApiError {
@@ -451,7 +432,7 @@ pub(super) async fn credits(
         let subject = db_queries::sso::artcraft_subject(&mut *tx, &user).await?
             .ok_or_else(|| ApiError::Forbidden("Connect Craft ID in settings to use Craft Wallet.".into()))?;
         tx.commit().await?;
-        let shared = super::craft_wallet::linked_balance(&wallet, user.as_str(), subject).await?;
+        let shared = super::craft_wallet::linked_balance(&wallet, user.as_str(), &subject).await?;
         return Ok(Json(CreditSummary {
             currency: "USD",
             posted_usd_nanos: None,
@@ -878,5 +859,15 @@ pub(super) fn routes(managed_credits: bool) -> Router<AppState> {
         router.route("/v1/consumer-credits", get(credits))
     } else {
         router
+    }
+}
+
+#[test]
+fn wallet_quotes_preserve_the_full_38_digit_amount() {
+    assert_eq!(parse_usd_units("0.000000001"), Some(UNITS_PER_NANO_USD));
+    assert_eq!(parse_usd_units("0.000000000000000000000001"), Some(1));
+    assert_eq!(parse_usd_units("99999999999999.999999999999999999999999"), Some(10u128.pow(38) - 1));
+    for invalid in ["-1", "1.", ".5", "1e5", "100000000000000", "0.0000000000000000000000001"] {
+        assert_eq!(parse_usd_units(invalid), None, "{invalid}");
     }
 }

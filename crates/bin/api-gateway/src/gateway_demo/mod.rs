@@ -102,6 +102,7 @@ mod provider_credentials;
 mod provider_directory;
 mod endpoint_performance;
 mod consumer_funding;
+mod funding_access;
 mod commerce;
 mod provider_recheck;
 mod providers;

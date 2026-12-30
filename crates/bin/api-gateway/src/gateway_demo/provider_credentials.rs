@@ -278,7 +278,7 @@ pub(super) async fn save(
     if super::consumer_funding::is_consumer_binding(&catalog, &binding, adapter) {
         let Some(project) = &project else { return Err(ApiError::ProviderCredentialUnavailable); };
         if input.inherit || auth.is_impersonation() || !super::consumer_funding::accepting_connections()
-            || !super::consumer_funding::owner_scope(&mut tx, RequestScope {
+            || !super::funding_access::owner_scope(&mut tx, RequestScope {
                 account: &account, project, client_ref: None,
             }, auth.user.id.as_str(), true).await?
         {
@@ -362,7 +362,7 @@ pub(super) async fn revoke(
     lock_browser_account_write(&mut tx, &auth, &account).await?;
     if super::consumer_funding::is_consumer_binding(&catalog.current(), &binding, adapter) {
         let Some(project) = &project else { return Err(ApiError::ProviderCredentialUnavailable); };
-        if auth.is_impersonation() || !super::consumer_funding::owner_scope(&mut tx, RequestScope {
+        if auth.is_impersonation() || !super::funding_access::owner_scope(&mut tx, RequestScope {
             account: &account, project, client_ref: None,
         }, auth.user.id.as_str(), false).await? {
             return Err(ApiError::ProviderCredentialUnavailable);
