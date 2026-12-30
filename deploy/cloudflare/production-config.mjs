@@ -66,7 +66,7 @@ export function renderHostedConfig({ image, revision, gatewayRevision = revision
     throw new Error("Set the exact HTTPS ArtCraft account migration portal URL");
   }
 
-  const consoleOrigin = staging ? stagingConsole(env.TOKENCRAFT_STAGING_CONSOLE_ORIGIN) : undefined;
+  const consoleOrigin = staging ? stagingConsole(env.TOKENCRAFT_STAGING_CONSOLE_ORIGIN) : new URL("https://token.craft.ing");
   if (staging) {
     const origins = [consoleOrigin, issuer, privateUrl, ...(portal ? [portal] : [])];
     if (issuer.port || portal?.port || !origins.every(isStagingHost) ||
@@ -110,9 +110,10 @@ export function renderHostedConfig({ image, revision, gatewayRevision = revision
     compatibility_flags: ["enable_request_signal"],
     workers_dev: workersDev,
     preview_urls: false,
+    // Production binds its custom domain once, outside the scoped release credential.
     ...(!workersDev && { routes: [{ pattern: consoleOrigin.hostname, custom_domain: true }] }),
     vars: {
-      CONSOLE_ORIGIN: consoleOrigin?.origin ?? "https://tokencraft-console.brandon-396.workers.dev",
+      CONSOLE_ORIGIN: consoleOrigin.origin,
       ...(staging && { TOKENCRAFT_CLOUDFLARE_PROFILE: "staging" }),
       SOURCE_REVISION: gatewayRevision,
       TOKENCRAFT_GATEWAY_IMAGE: image,
@@ -140,7 +141,9 @@ export function renderHostedConfig({ image, revision, gatewayRevision = revision
       directory: fileURLToPath(assets),
       binding: "ASSETS",
       not_found_handling: "single-page-application",
-      run_worker_first: [...gatewayRoutes, releaseManifestRoute],
+      // Intercept old console links while keeping static bundles on the asset path.
+      run_worker_first: staging ? [...gatewayRoutes, releaseManifestRoute] :
+        ["/*", "!/assets/*", "!/brand/*", "!/cdn/*", "!/benchmarks/*", "!/design/*"],
     },
     durable_objects: { bindings: [
       { name: "GATEWAY", class_name: "Gateway" },

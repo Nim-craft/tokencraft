@@ -77,6 +77,37 @@ test("Projects edits one token budget and copies that policy only for an explici
   expect(new URL(page.url()).search).toBe(`?project_id=${project}`);
 });
 
+test("Project revocation confirms the exact token or the entire principal before writing", async ({ page }) => {
+  await dashboard(page);
+  const deleted: string[] = [];
+  for (const target of [`keys/${first}`, `keys/${sibling}`, `service-principals/${principal}`]) {
+    await page.route(api + "/" + target + "?*", route => {
+      expect(route.request().method()).toBe("DELETE");
+      deleted.push(target);
+      return route.fulfill({ status: 204 });
+    });
+  }
+  await page.goto(path);
+  await page.getByText("Token history and revocation", { exact: true }).click();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Revoke token").first().click();
+  await expect(page.getByText(/Other tokens will keep working/)).toContainText("tc_project_abab1234");
+  await button("Keep token").click();
+  await expect(button("Confirm revocation")).toHaveCount(0);
+  await button("Revoke all tokens").click();
+  await expect(page.getByText(/Every app using these tokens/)).toContainText("Image worker");
+  await button("Revoke token").last().click();
+  await expect(button("Confirm revoking all tokens")).toHaveCount(0);
+  expect(deleted).toEqual([]);
+  await button("Confirm revocation").click();
+  await expect(page.getByText("Token revoked.")).toBeVisible();
+  expect(deleted).toEqual([`keys/${sibling}`]);
+  await button("Revoke all tokens").click();
+  await button("Confirm revoking all tokens").click();
+  await expect(page.getByText("Image worker was revoked.")).toBeVisible();
+  expect(deleted).toEqual([`keys/${sibling}`, `service-principals/${principal}`]);
+});
+
 test("Projects can set a UTC token cap in the original issuance request", async ({ page }) => {
   await dashboard(page);
   let body: Record<string, unknown> | undefined;

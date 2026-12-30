@@ -177,7 +177,11 @@ bash scripts/smoke_hosted_console.sh --static-preview "$preview_origin" \
 
 The gateway can serve sign-in, accounts, projects, and the public API contract with an explicit empty catalog. Use a current, migrated PlanetScale writer with restricted runtime grants and keep admissions paused. The gateway advertises no executable offers. Catalog import and review commands still require offers.
 
-The [Cloudflare production workflow](https://github.com/storytold/tokencraft/blob/main/.github/workflows/cloudflare-production.yml) publishes the normal console and its same-origin API to `tokencraft-console.brandon-396.workers.dev`. It uses one on-demand Cloudflare Container for the combined gateway and background tasks. Keep admissions paused until a reviewed catalog and connector configuration are installed and the background worker has been qualified for continuous processing.
+The [Cloudflare production workflow](https://github.com/storytold/tokencraft/blob/main/.github/workflows/cloudflare-production.yml) publishes the normal console and its same-origin API to `token.craft.ing`. It uses one on-demand Cloudflare Container for the combined gateway and background tasks. Keep admissions paused until a reviewed catalog and connector configuration are installed and the background worker has been qualified for continuous processing.
+
+Have a Workers administrator attach `token.craft.ing` to the production `tokencraft-console` Worker once. The release workflow leaves that binding in place and verifies the deployment through the custom domain. Keep the Worker’s `workers.dev` address enabled for older bookmarks. Console page requests there redirect to the same path and query on the custom domain. API calls stay on the requested host. Configure new API and MCP clients with `https://token.craft.ing`. Browser sessions are host-only, so users visiting the new domain sign in again through Craft ID.
+
+When changing the domain, attach it to the existing production Worker and verify HTTPS first. Coordinate the Worker origin and release checks with the exact callback in both the Craft ID client registry and Craft Auth product settings. Verify [Craft ID sign-in](#craft-id-in-production) after the switch. To roll back, restore both callback registrations and the previous Worker version together.
 
 Cloudflare production disables BYOK and Workflows by default. Clear **Disable BYOK and Workflows** in the workflow inputs, or set `TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS=false` when generating a manual release, to enable both. Verify the setting with `GET /v1/features`. The gateway continues processing work admitted before the change.
 
@@ -203,7 +207,7 @@ The production Worker registers `tokencraft-codex` as a public OAuth client with
 
 ```toml
 [mcp_servers.tokencraft]
-url = "https://tokencraft-console.brandon-396.workers.dev/mcp"
+url = "https://token.craft.ing/mcp"
 
 [mcp_servers.tokencraft.oauth]
 client_id = "tokencraft-codex"
@@ -230,7 +234,7 @@ For an image check, inject a dedicated project key with `requests:submit`, `requ
 
 ```sh
 python3 -B scripts/smoke_authenticated_gateway.py --fal-pilot \
-  --api https://tokencraft-console.brandon-396.workers.dev \
+  --api https://token.craft.ing \
   --revision "$TOKENCRAFT_GATEWAY_SOURCE_REVISION"
 ```
 
@@ -272,7 +276,7 @@ Dispatch [Cloudflare auth staging](https://github.com/storytold/tokencraft/blob/
 
 ### Craft ID in production
 
-Hosted TokenCraft requires Craft Auth. Craft Auth holds the credential for the `craft-tokencraft` Craft ID client, which uses `client_secret_post` and the production callback `https://tokencraft-console.brandon-396.workers.dev/v1/auth/craft/callback`. Keep the production issuer and subject stable for existing users.
+Hosted TokenCraft requires Craft Auth. Craft Auth holds the credential for the `craft-tokencraft` Craft ID client, which uses `client_secret_post` and the production callback `https://token.craft.ing/v1/auth/craft/callback`. Keep the production issuer and subject stable for existing users.
 
 Keep the existing `TOKENCRAFT_CRAFT_IDENTITY_*` settings and the VPC service's registered TLS hostname. These identify the private Craft Auth service. Each product has its own client, callback, credential and host-only cookie. Ordinary sign-in reuses the active Craft ID browser session. The staging check signs in once and expects a second authorization to return directly to TokenCraft. Deploy Craft Auth first to enable the 15-minute sign-in window. TokenCraft also accepts the previous five-minute response. Registration and account linking keep their five-minute limit.
 
@@ -282,10 +286,10 @@ Keep the existing `TOKENCRAFT_CRAFT_IDENTITY_*` settings and the VPC service's r
 | `TOKENCRAFT_CRAFT_IDENTITY_ISSUER` | `https://auth.craft.ing/realms/artcraft`. |
 | `TOKENCRAFT_CRAFT_IDENTITY_SECRET` | Encrypted Worker secret for the `tokencraft` product credential. |
 
-Apply the identity migrations and runtime grants before deploying to a new database. The production deploy credential needs access to bind the Craft Auth VPC service. The release workflow checks the live issuer, client, callback, S256 PKCE and fresh login prompt. Run the same check without account credentials from the repository root.
+Apply the identity migrations and runtime grants before deploying to a new database. The production deploy credential needs access to bind the Craft Auth VPC service. The release workflow checks the live issuer, client, callback, S256 PKCE and browser session reuse. Run the same check without account credentials from the repository root.
 
 ```sh
-PRODUCTION_ORIGIN=https://tokencraft-console.brandon-396.workers.dev \
+PRODUCTION_ORIGIN=https://token.craft.ing \
   node scripts/smoke_craft_auth.mjs --production-start
 ```
 
@@ -293,7 +297,7 @@ For a manual account check, sign in with an approved account and verify the same
 
 An existing Craft ID connection proves ownership through fresh sign-in with the same issuer and subject. For an older native account, use its existing password or configured provider proof and confirm the link. A matching email alone cannot claim a TokenCraft profile. Linking keeps the existing user ID, workspace memberships, and project roles. The original profile keeps its data. Revocation and account-link conflicts fail closed. Existing MCP clients whose grants predate a new link reconnect under that linked account.
 
-For a self-hosted same-origin deployment that signs in directly, set `TOKENCRAFT_ARTCRAFT_ISSUER`, `TOKENCRAFT_ARTCRAFT_CLIENT_ID`, and `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET` and register the same callback with the issuer. The gateway checks signed session references from an issuer that supports the Craft ID session contract.
+For a self-hosted same-origin deployment that signs in directly, set `TOKENCRAFT_ARTCRAFT_ISSUER`, `TOKENCRAFT_ARTCRAFT_CLIENT_ID`, and `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET` and register the same callback with the issuer. The gateway checks signed session references from an issuer that supports the Craft ID session contract. Each sign-in attempt has a separate browser cookie. When upgrading from a version that used a single cookie, allow ten minutes for pending handoffs to finish or have those users restart sign-in. Existing signed-in sessions are unaffected.
 
 ### Import input assets from Storage Craft
 

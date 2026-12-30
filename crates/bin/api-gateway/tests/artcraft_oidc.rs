@@ -337,8 +337,16 @@ async fn verified_sign_in_and_explicit_account_linking() {
 
   let in_flight = start(&app, &fixture, false, None).await;
   let (_, binding) = in_flight.binding.split_once('=').unwrap();
-  let legacy_cookie = format!("tokencraft_artcraft_flow={binding}");
-  let response = finish_with_cookies(&app, &fixture, &in_flight, "new", &email, true, &legacy_cookie).await;
+  // An unscoped or ambiguous binding must neither authenticate nor consume this attempt.
+  for cookies in [
+    format!("tokencraft_artcraft_flow={binding}"),
+    format!("{0}; {0}", in_flight.binding),
+  ] {
+    let response = send(&app, get(&in_flight.callback, Some(&cookies))).await;
+    assert_eq!(response.headers()[header::LOCATION], "/login?artcraft=expired");
+    assert!(session_cookie(&response).is_none());
+  }
+  let response = finish(&app, &fixture, &in_flight, "new", &email, true, None).await;
   assert_eq!(response.headers()[header::LOCATION], RETURN);
   assert!(session_cookie(&response).is_some());
 

@@ -15,7 +15,6 @@ use crate::handlers::support::{req_meta, set_cookie_header};
 use crate::middleware::AuthContext;
 use crate::state::AppState;
 
-const LEGACY_FLOW_COOKIE: &str = "tokencraft_artcraft_flow";
 const SETTINGS: &str = "/dashboard/user/settings";
 const VERIFY_STATE_PREFIX: &str = "verify.";
 const REGISTER_STATE_PREFIX: &str = "register.";
@@ -174,22 +173,16 @@ pub async fn artcraft_callback(
   }) else {
     return expired();
   };
-  let name = flow_cookie_name(flow_state);
-  let (cookie_name, browser) = match browser_binding(&headers, &name) {
-    Ok(Some(browser)) => (name.as_str(), browser),
-    // Finish handoffs that were already in progress when this gateway was deployed.
-    Ok(None) => match browser_binding(&headers, LEGACY_FLOW_COOKIE) {
-      Ok(Some(browser)) => (LEGACY_FLOW_COOKIE, browser),
-      _ => return expired(),
-    },
-    Err(()) => return expired(),
+  let cookie_name = flow_cookie_name(flow_state);
+  let Some(browser) = browser_binding(&headers, &cookie_name) else {
+    return expired();
   };
   let digest = artcraft::state_digest(flow_state, browser);
   let Some(flow) = artcraft_oidc::take_flow(&state.pool, &digest).await? else {
     return expired();
   };
   let mut response = finish(&state, provider, &headers, query, flow).await;
-  set_cookie_header(&mut response, &flow_cookie(cookie_name, "", state.cookie_secure, 0));
+  set_cookie_header(&mut response, &flow_cookie(&cookie_name, "", state.cookie_secure, 0));
   Ok(private(response))
 }
 
@@ -320,7 +313,7 @@ fn private(mut response: Response) -> Response {
 }
 
 fn flow_cookie_name(state: &str) -> String {
-  format!("{LEGACY_FLOW_COOKIE}_{state}")
+  format!("tokencraft_artcraft_flow_{state}")
 }
 
 fn flow_cookie(name: &str, value: &str, secure: bool, age: u16) -> String {
@@ -331,18 +324,18 @@ fn flow_cookie(name: &str, value: &str, secure: bool, age: u16) -> String {
   )
 }
 
-fn browser_binding<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+fn browser_binding<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
   let mut binding = None;
   for header in headers.get_all(header::COOKIE) {
-    for pair in header.to_str().map_err(|_| ())?.split(';') {
+    for pair in header.to_str().ok()?.split(';') {
       if let Some((_, value)) = pair.trim().split_once('=').filter(|(key, _)| *key == name) {
         if !artcraft::valid_parameter(value) || binding.replace(value).is_some() {
-          return Err(());
+          return None;
         }
       }
     }
   }
-  Ok(binding)
+  binding
 }
 
 fn unavailable() -> ApiError {
