@@ -10,7 +10,7 @@ use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 
 use super::access::{self, Access, GatewayCaller, Permission, ScopeQuery};
-use super::catalog::{alternate_model_id, public_model_id, valid_identifier, Catalog, ModelCatalog, ModelQuote, Provider};
+use super::catalog::{alternate_model_id, public_model_id, valid_identifier, Catalog, ModelCatalog, ModelQuote, Offer, Provider};
 use super::catalog_refresh::CatalogStore;
 use super::discovery::{CompatibleModel, ModelDiscoveryQuery, ModelFilters};
 use super::providers::ProviderRuntime;
@@ -42,13 +42,46 @@ pub(super) fn idempotency_key(headers: &HeaderMap) -> ApiResult<&str> {
         .ok_or_else(|| ApiError::BadRequest("exactly one Idempotency-Key is required".into()))
 }
 
+// Borrow only public fields from the current revision. In particular, private
+// connection policy and provider state are never copied into this response.
+#[derive(Serialize)]
+struct PublicCatalog<'a> {
+    revision: &'a str,
+    offers: Vec<&'a Offer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cell_processing_regions: Option<&'a [String]>,
+}
+
 #[derive(Serialize, utoipa::ToSchema)]
 struct CatalogOffers<'a> {
     #[serde(flatten)]
-    catalog: &'a Catalog,
+    #[schema(value_type = Catalog)]
+    catalog: PublicCatalog<'a>,
     base_revision: &'a str,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     rate_valid_until: BTreeMap<&'a str, DateTime<Utc>>,
+}
+
+impl<'a> CatalogOffers<'a> {
+    fn new(current: &'a Catalog, base_revision: &'a str, now: DateTime<Utc>) -> Self {
+        let mut rate_valid_until = BTreeMap::new();
+        let mut offers = Vec::new();
+        for offer in current.public_offers(now) {
+            if let Some(rate) = current.rates.get(&offer.id) {
+                rate_valid_until.insert(offer.id.as_str(), rate.valid_until);
+            }
+            offers.push(offer);
+        }
+        Self {
+            catalog: PublicCatalog {
+                revision: &current.revision,
+                offers,
+                cell_processing_regions: current.cell_processing_regions.as_deref(),
+            },
+            base_revision,
+            rate_valid_until,
+        }
+    }
 }
 
 #[utoipa::path(
@@ -58,15 +91,8 @@ struct CatalogOffers<'a> {
     responses((status = 200, description = "Public offers, active revision, and base revision.", body = CatalogOffers)),
 )]
 pub async fn catalog(Extension(catalog): Extension<Arc<CatalogStore>>) -> Response {
-    let current = catalog.current().public_view();
-    let expires = current.rates.iter()
-        .map(|(id, rate)| (id.as_str(), rate.valid_until))
-        .collect();
-    Json(CatalogOffers {
-        catalog: &current,
-        base_revision: &catalog.reviewed().revision,
-        rate_valid_until: expires,
-    }).into_response()
+    let current = catalog.current();
+    Json(CatalogOffers::new(&current, &catalog.reviewed().revision, Utc::now())).into_response()
 }
 
 #[utoipa::path(
@@ -842,4 +868,53 @@ pub(super) fn request_history_filter<'a>(
 pub(super) fn parse_request_id(raw: &str) -> ApiResult<GatewayRequestId> {
     raw.parse()
         .map_err(|_| ApiError::BadRequest("invalid request id".into()))
+}
+
+#[cfg(test)]
+mod public_offer_tests {
+    use super::*;
+    use crate::gateway_demo::{catalog::VerifiedRate, provider_access::CatalogAccess};
+    use serde_json::json;
+
+    fn example() -> Catalog {
+        let offer = |id: &str| json!({
+            "id": id, "provider": "self_hosted", "model": id, "adapter": "mock", "mock_latency_ms": 100,
+            "pricing": {"kind": "text", "usd_nanos_per_1000_input_tokens": 0, "usd_nanos_per_1000_output_tokens": 0},
+        });
+        Catalog::parse(&serde_json::to_vec(&json!({
+            "version": 1, "offers": [offer("earlier"), offer("later")],
+            "model_retirements": [{"model": "earlier", "retire_at": "2027-01-01T00:00:00Z"}],
+        })).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn public_offers_borrow_one_revision_and_filter_rates_at_the_same_deadline() {
+        let mut catalog = example();
+        let now = "2027-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let before = now - chrono::Duration::seconds(1);
+        let mut expected = serde_json::to_value(&catalog).unwrap();
+        expected["base_revision"] = json!("reviewed");
+        let all = CatalogOffers::new(&catalog, "reviewed", before);
+        assert!(all.catalog.offers.iter().zip(&catalog.offers).all(|(a, b)| std::ptr::eq(*a, b)));
+        assert_eq!(serde_json::to_value(all).unwrap(), expected);
+
+        for offer in &catalog.offers {
+            catalog.rates.insert(offer.id.clone(), VerifiedRate {
+                source_url: "https://rates.example.test".to_owned(), observed_at: before, valid_until: now,
+            });
+        }
+        let active = CatalogOffers::new(&catalog, "reviewed", now);
+        assert_eq!(active.catalog.offers.len(), 1);
+        assert_eq!(active.catalog.offers[0].id, "later");
+        assert_eq!(active.rate_valid_until, BTreeMap::from([("later", now)]));
+
+        let connection = catalog.offers[0].connection_id();
+        catalog.connection_access.insert(connection, CatalogAccess {
+            account: ids::AccountId::generate(), projects: None,
+        });
+        let hidden = serde_json::to_value(CatalogOffers::new(&catalog, "reviewed", before)).unwrap();
+        assert_eq!(hidden["offers"], json!([]));
+        assert!(hidden.get("rate_valid_until").is_none());
+        assert_eq!(catalog.rates.len(), 2);
+    }
 }

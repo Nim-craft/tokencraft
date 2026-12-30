@@ -560,7 +560,7 @@ impl Catalog {
     }
 
     pub(super) fn visible_to(&self, offer: &Offer, account: Option<&ids::AccountId>) -> bool {
-        self.connection_access.get(&offer.connection_id())
+        self.connection_access.is_empty() || self.connection_access.get(&offer.connection_id())
             .is_none_or(|access| account == Some(&access.account))
     }
 
@@ -569,12 +569,10 @@ impl Catalog {
             && self.inside_cell(offer) && self.visible_to(offer, None))
     }
 
-    pub(super) fn public_view(&self) -> Self {
-        let mut catalog = self.clone();
-        let now = Utc::now();
-        catalog.offers.retain(|offer| self.inside_cell(offer) && self.visible_to(offer, None) && !self.model_retired(&offer.model, now));
-        catalog.rates.retain(|id, _| catalog.offers.iter().any(|offer| &offer.id == id));
-        catalog
+    pub(super) fn public_offers(&self, now: DateTime<Utc>) -> impl Iterator<Item = &Offer> {
+        self.offers.iter().filter(move |offer| {
+            self.inside_cell(offer) && self.visible_to(offer, None) && !self.model_retired(&offer.model, now)
+        })
     }
 
     pub(super) fn model_offer_visible(&self, offer: &Offer, scope: Option<(&Policies, RequestScope<'_>)>) -> bool {
