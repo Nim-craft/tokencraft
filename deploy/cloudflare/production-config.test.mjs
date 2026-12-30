@@ -139,7 +139,7 @@ test("production requires Craft Auth and ignores direct issuer settings", () => 
     TOKENCRAFT_ARTCRAFT_ISSUER: "https://old.example.test/realms/legacy",
   }, release);
   assert.equal(config.name, "tokencraft-console");
-  assert.deepEqual(config.routes, [{ pattern: "token.craft.ing", custom_domain: true }]);
+  assert.equal(config.routes, undefined, "production releases must preserve the existing custom domain");
   assert.equal(config.workers_dev, true);
   assert.ok(config.assets.run_worker_first.includes("/*"));
   assert.ok(config.assets.run_worker_first.includes("!/assets/*"));

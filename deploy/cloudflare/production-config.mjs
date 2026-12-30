@@ -91,7 +91,7 @@ export function renderHostedConfig({ image, revision, gatewayRevision = revision
     throw new Error("Disable live provider, billing, Storage Craft, BYOK, and Workflows integrations for auth staging");
   }
   const busyGateway = connectors || stripe;
-  const customDomain = !consoleOrigin.hostname.endsWith(".workers.dev");
+  const workersDev = !staging || consoleOrigin.hostname.endsWith(".workers.dev");
   const disableByokAndWorkflows = env.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS !== "false";
   const catalog = providerPilot
     ? JSON.stringify(JSON.parse(readFileSync(new URL("provider-pilot.json", import.meta.url), "utf8")))
@@ -108,9 +108,10 @@ export function renderHostedConfig({ image, revision, gatewayRevision = revision
     main: fileURLToPath(new URL("production-worker.mjs", import.meta.url)),
     compatibility_date: "2026-12-02",
     compatibility_flags: ["enable_request_signal"],
-    workers_dev: !staging || !customDomain,
+    workers_dev: workersDev,
     preview_urls: false,
-    ...(customDomain && { routes: [{ pattern: consoleOrigin.hostname, custom_domain: true }] }),
+    // Production binds its custom domain once, outside the scoped release credential.
+    ...(!workersDev && { routes: [{ pattern: consoleOrigin.hostname, custom_domain: true }] }),
     vars: {
       CONSOLE_ORIGIN: consoleOrigin.origin,
       ...(staging && { TOKENCRAFT_CLOUDFLARE_PROFILE: "staging" }),
