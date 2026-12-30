@@ -49,9 +49,16 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          brew list --versions postgresql@17 >/dev/null || brew install postgresql@17
-          brew list --versions jq >/dev/null || brew install jq
-          echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
+          # The universal build also covers Intel runners without a Homebrew bottle.
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            -o postgres17.dmg https://github.com/PostgresApp/PostgresApp/releases/download/v2.9.7/Postgres-2.9.7-17.dmg
+          echo "e1f45cf63f2dfc4120e9ef3caae7ffe70dade56d54b9f0e00235dce347f847c9  postgres17.dmg" | shasum -a 256 -c -
+          mkdir pg17
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/pg17" postgres17.dmg
+          codesign --verify --deep --strict pg17/Postgres.app
+          echo "$RUNNER_TEMP/pg17/Postgres.app/Contents/Versions/17/bin" >> "$GITHUB_PATH"
+          command -v jq
       - name: Build and verify the unpacked package
         shell: bash
         env:
@@ -66,6 +73,13 @@ jobs:
             options+=(--console-dir frontend/dist)
           fi
           python3 scripts/native_package.py --output "$RUNNER_TEMP/native-packages" --source-revision "$GITHUB_SHA" --sdk-quickstarts "${options[@]}"
+      - name: Unmount the PostgreSQL fixture
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [[ -d "$RUNNER_TEMP/pg17/Postgres.app" ]]; then
+            hdiutil detach "$RUNNER_TEMP/pg17"
+          fi
       - name: Verify the packaged Diffusers image
         if: runner.os == 'Linux'
         shell: bash
