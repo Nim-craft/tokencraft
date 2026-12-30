@@ -859,3 +859,20 @@ From the checkout, run the disposable two-cell smoke check with HAProxy and Post
 ```sh
 python3 -B scripts/smoke_organization_router.py target/debug/api-gateway target/debug/admin-cli
 ```
+
+### Private Craft MCP access
+
+Bind the first-party Craft MCP Worker to the named `CraftAccess` entrypoint on
+`tokencraft-console`. This binding is trusted to present the Craft ID verified
+during browser approval and to check the current Craft Auth scope on each call.
+The public Worker strips the private proof header. The gateway checks a short-lived
+proof for one permission, the issuer subject, active Craft ID link, current
+membership, project and network policy. It requires an unambiguous personal
+default project for initial connection. Shared accounts and accounts without a
+verified issuer link are ineligible. Never supply a project key or a Wallet
+service key to the MCP Worker for this connection.
+
+The public API keeps its existing project keys. TokenCraft's own MCP clients,
+authorization endpoints and sessions are unchanged. Deploy the gateway and
+Worker together before enabling the binding in Craft MCP. Leave
+`TOKENCRAFT_CRAFT_MCP_SPEND` unset until Wallet settlement is enabled.

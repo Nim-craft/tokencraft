@@ -1,9 +1,19 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { gatewayRoutes, releaseManifest, releaseManifestRoute } from "./production-routes.mjs";
 import { craftAuthHost, forwardCraftAuth, gatewayName, gatewayPort, gatewayRuntime, journalHost, stagesStripeCheckout, walletHost } from "./gateway-runtime.mjs";
+import { bridgeKey, craftRequest, proofHeader } from "./craft-access.mjs";
 import { forwardWalletRead } from "./wallet-outbound.mjs";
 
 export { ProviderJobState, ProviderStateOutbound } from "./provider-job-state.mjs";
+
+// This is a private service binding, not a public Worker route.
+export class CraftAccess extends WorkerEntrypoint {
+  async fetch(request) {
+    const forwarded = await craftRequest(this.env, request);
+    if (!forwarded) return new Response(null, {status: 403});
+    return (await gatewayInstance(this.env)).fetch(forwarded);
+  }
+}
 
 export class WalletOutbound extends WorkerEntrypoint {
   fetch(request) {
@@ -57,7 +67,7 @@ export class Gateway extends DurableObject {
         image: container.images.gateway,
         instance: "basic",
         enableInternet: true,
-        env: processEnv,
+        env: { ...processEnv, TOKENCRAFT_PRIVATE_CRAFT_KEY: await bridgeKey(this.env) },
         entrypoint,
       });
     }
@@ -129,6 +139,7 @@ export default {
 
     const headers = new Headers(request.headers);
     const verifiedIp = headers.get("CF-Connecting-IP");
+    headers.delete(proofHeader);
     headers.delete("Forwarded");
     headers.delete("X-Forwarded-For");
     if (verifiedIp && !verifiedIp.includes(",")) headers.set("X-Forwarded-For", verifiedIp);

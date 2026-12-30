@@ -12,6 +12,7 @@ pub(super) enum Authority {
     ProjectKey { key: GatewayProjectKeyId, principal: GatewayPrincipalId },
     Session { user: UserId, session: SessionId, version: i32, impersonating: bool },
     Delegated { user: UserId, grant: GatewayMcpGrantId, access_hash: String },
+    Craft { user: UserId, subject: String, permission: Permission },
     Workflow,
 }
 
@@ -40,7 +41,7 @@ impl Access {
             Authority::Session { user, version, .. } => {
                 lock_user_version(tx, user, *version).await?;
             }
-            Authority::Delegated { user, .. } => {
+            Authority::Delegated { user, .. } | Authority::Craft { user, .. } => {
                 if users::lock_session_version(tx, user).await?.is_none() {
                     return Err(ApiError::Unauthorized("invalid MCP credential".into()));
                 }
@@ -125,6 +126,14 @@ impl Access {
                 self.require_client_scope(project.client_ref.as_deref(), None)?;
                 lock_session(tx, user, session).await?;
                 return Ok(project.role == "admin");
+            }
+            Authority::Craft { user, subject, permission: granted } => {
+                let link = gateway_projects::personal_project(&mut **tx, Some(subject), Some(&self.project)).await?;
+                if permission != *granted || !link.is_some_and(|p| p.user == *user && p.account == self.account) {
+                    return Err(ApiError::Forbidden("Craft delegation changed".into()));
+                }
+                self.lock_member(tx, user, permission).await?;
+                key_network::require(&mut **tx, &self.account).await?;
             }
             Authority::Delegated { user, grant, access_hash } => {
                 let project = self.lock_member(tx, user, permission).await?;

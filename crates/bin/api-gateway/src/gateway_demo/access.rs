@@ -27,6 +27,7 @@ use crate::{
     state::AppState,
 };
 
+mod craft;
 mod mutation;
 use mutation::Authority;
 pub(super) use mutation::{
@@ -63,10 +64,12 @@ impl Permission {
 pub enum GatewayCaller {
     Account(Caller),
     Project(CredentialScope),
+    Craft { subject: String, project: Option<GatewayProjectId>, permission: Permission },
 }
 
 impl GatewayCaller {
     pub(super) async fn authenticate(headers: &HeaderMap, state: &AppState) -> ApiResult<Self> {
+        if let Some(caller) = craft::authenticate(headers)? { return Ok(caller); }
         let key = presented_key(headers)?;
         if let Some(PresentedKey::Project(token)) = key {
             let hash = sha256_hex(token);
@@ -282,6 +285,10 @@ pub async fn resolve(
     let denied = || ApiError::Forbidden(format!("requires {}", permission.as_str()));
 
     match caller {
+        GatewayCaller::Craft { subject, project: pinned, permission: granted } => {
+            if granted != permission { return Err(denied()); }
+            craft::resolve(state, subject, pinned, account, project, permission).await
+        }
         GatewayCaller::Project(key) => {
             if account.as_ref().is_some_and(|id| id != &key.account_id)
                 || project.as_ref().is_some_and(|id| id != &key.project_id)
