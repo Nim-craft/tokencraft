@@ -7,7 +7,9 @@ RUN apt-get update \
 ENV PATH="/opt/tokencraft-venv/bin:$PATH"
 WORKDIR /app
 COPY plugins/providers/compute/diffusers/requirements.txt .
-RUN python -m pip install --no-cache-dir -r requirements.txt
+# The PyTorch base includes spin 0.16, whose Click constraint conflicts with Hugging Face Hub.
+RUN python -m pip install --no-cache-dir spin==0.19 click==8.5.1 -r requirements.txt \
+    && python -m pip check
 
 COPY plugins/tools/media/ media/
 COPY plugins/providers/compute/diffusers/*.py .
