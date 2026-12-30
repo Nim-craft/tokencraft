@@ -10,6 +10,17 @@ export const gatewayRoutes = [
   "/.well-known/oauth-protected-resource/mcp",
 ];
 
+export function consolePage(request, env, url) {
+  if (url.hostname === "tokencraft-console.brandon-396.workers.dev" &&
+      (request.method === "GET" || request.method === "HEAD")) {
+    const destination = new URL(env.CONSOLE_ORIGIN);
+    destination.pathname = url.pathname;
+    destination.search = url.search;
+    return Response.redirect(destination, 308);
+  }
+  return env.ASSETS.fetch(request);
+}
+
 export const releaseManifestRoute = "/release.json";
 
 // The static asset binding can supply its default revalidation policy during a rollout.

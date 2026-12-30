@@ -174,7 +174,11 @@ bash scripts/smoke_hosted_console.sh --static-preview "$preview_origin" \
 
 The gateway can serve sign-in, accounts, projects, and the public API contract with an explicit empty catalog. Use a current, migrated PlanetScale writer with restricted runtime grants and keep admissions paused. The gateway advertises no executable offers. Catalog import and review commands still require offers.
 
-The [Cloudflare production workflow](https://github.com/storytold/tokencraft/blob/main/.github/workflows/cloudflare-production.yml) publishes the normal console and its same-origin API to `tokencraft-console.brandon-396.workers.dev`. It uses one on-demand Cloudflare Container for the combined gateway and background tasks. Keep admissions paused until a reviewed catalog and connector configuration are installed and the background worker has been qualified for continuous processing.
+The [Cloudflare production workflow](https://github.com/storytold/tokencraft/blob/main/.github/workflows/cloudflare-production.yml) publishes the normal console and its same-origin API to `token.craft.ing`. It uses one on-demand Cloudflare Container for the combined gateway and background tasks. Keep admissions paused until a reviewed catalog and connector configuration are installed and the background worker has been qualified for continuous processing.
+
+The `tokencraft-console` Worker serves the custom domain `token.craft.ing`. Keep its `workers.dev` address enabled for older bookmarks. Console page requests there redirect to the same path and query on the custom domain. API calls stay on the requested host. Configure new API and MCP clients with `https://token.craft.ing`. Browser sessions are host-only, so users visiting the new domain sign in again through Craft ID.
+
+When changing the domain, attach it to the existing production Worker and verify HTTPS first. Coordinate the Worker origin and release checks with the exact callback in both the Craft ID client registry and Craft Auth product settings. Verify [Craft ID sign-in](#craft-id-in-production) after the switch. To roll back, restore both callback registrations and the previous Worker version together.
 
 Cloudflare production disables BYOK and Workflows by default. Clear **Disable BYOK and Workflows** in the workflow inputs, or set `TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS=false` when generating a manual release, to enable both. Verify the setting with `GET /v1/features`. The gateway continues processing work admitted before the change.
 
@@ -186,7 +190,7 @@ After a push to `main`, **Container smoke** verifies the gateway and publishes a
 
 Before merge, the gateway CI workflow runs on pull request updates. Any change outside Markdown under `docs/`, `README.md` files, `SECURITY.md`, and `frontend/design-system.md` runs the full gateway suite. The build job verifies the contracts and supplies the gateway and admin CLI from the tested revision to five parallel smoke jobs. The `example` check reports their combined result. Docs-only pull requests still run the documentation, console, and standalone SDK checks. [Gateway CI workflow](https://github.com/storytold/tokencraft/blob/main/.github/workflows/ci.yml)
 
-Store the production token in the repository's `TOKENCRAFT_PRODUCTION_CLOUDFLARE_TOKEN` Actions secret. If that secret is unset, the workflows use `CLOUDFLARE_API_TOKEN`. The production token needs **Containers Write** in the Storyteller account and **Editor** access to the `tokencraft-console` Worker. Both workflows read the active deployment and version from Cloudflare, so release planning still works when the gateway is down. Automatic releases preserve the current inference, BYOK, Workflows, and Stripe settings. Console-only releases reuse the active gateway image with Wrangler's `--containers-rollout none`. The post-deploy checks still require the expected gateway and console revisions to be ready. If a release changes SQL migrations or runtime grants, follow the [database rollout procedure](#roll-out-compatible-database-changes), then dispatch **Cloudflare production** manually after applying those changes. [Cloudflare API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) · [Worker roles](https://developers.cloudflare.com/workers/authorization/workers/)
+Store the production token in the repository's `TOKENCRAFT_PRODUCTION_CLOUDFLARE_TOKEN` Actions secret. If that secret is unset, the workflows use `CLOUDFLARE_API_TOKEN`. The production token needs **Containers Write** in the Storyteller account and **Editor** access to the `tokencraft-console` Worker and permission to publish its custom domain. Both workflows read the active deployment and version from Cloudflare, so release planning still works when the gateway is down. Automatic releases preserve the current inference, BYOK, Workflows, and Stripe settings. Console-only releases reuse the active gateway image with Wrangler's `--containers-rollout none`. The post-deploy checks still require the expected gateway and console revisions to be ready. If a release changes SQL migrations or runtime grants, follow the [database rollout procedure](#roll-out-compatible-database-changes), then dispatch **Cloudflare production** manually after applying those changes. [Cloudflare API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) · [Worker roles](https://developers.cloudflare.com/workers/authorization/workers/)
 
 For a hosted release that can use the existing gateway binary, supply the active verified image as `gateway_image` and its full Git SHA as `gateway_revision`. For a manual release, pass the output path, image digest reference, console revision, and active gateway SHA to `deploy/cloudflare/production-config.mjs` and set the active inference modes when generating the config. The generator limits revision differences to console, documentation, and specific Worker configuration and release verification files. The same gateway image, gateway revision, and container settings reuse the same instance, including when inference is enabled. Runtime changes such as credential rotation select a fresh instance. Allow database connection headroom for old and new instances during gateway updates, including the first release that uses this runtime identity. For a manual smoke check, export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the active gateway's full SHA and pass the new console revision and build manifest to `scripts/smoke_hosted_console.sh`. This checks each component against its own revision.
 
@@ -200,7 +204,7 @@ The production Worker registers `tokencraft-codex` as a public OAuth client with
 
 ```toml
 [mcp_servers.tokencraft]
-url = "https://tokencraft-console.brandon-396.workers.dev/mcp"
+url = "https://token.craft.ing/mcp"
 
 [mcp_servers.tokencraft.oauth]
 client_id = "tokencraft-codex"
@@ -227,7 +231,7 @@ For an image check, inject a dedicated project key with `requests:submit`, `requ
 
 ```sh
 python3 -B scripts/smoke_authenticated_gateway.py --fal-pilot \
-  --api https://tokencraft-console.brandon-396.workers.dev \
+  --api https://token.craft.ing \
   --revision "$TOKENCRAFT_GATEWAY_SOURCE_REVISION"
 ```
 
@@ -269,7 +273,7 @@ Dispatch [Cloudflare auth staging](https://github.com/storytold/tokencraft/blob/
 
 ### Craft ID in production
 
-Hosted TokenCraft requires Craft Auth. Craft Auth holds the credential for the `craft-tokencraft` Craft ID client, which uses `client_secret_post` and the production callback `https://tokencraft-console.brandon-396.workers.dev/v1/auth/craft/callback`. Keep the production issuer and subject stable for existing users.
+Hosted TokenCraft requires Craft Auth. Craft Auth holds the credential for the `craft-tokencraft` Craft ID client, which uses `client_secret_post` and the production callback `https://token.craft.ing/v1/auth/craft/callback`. Keep the production issuer and subject stable for existing users.
 
 Keep the existing `TOKENCRAFT_CRAFT_IDENTITY_*` settings and the VPC service's registered TLS hostname. These identify the private Craft Auth service. Each product has its own client, callback, credential and host-only cookie. Ordinary sign-in reuses the active Craft ID browser session. The staging check signs in once and expects a second authorization to return directly to TokenCraft. Deploy Craft Auth first to enable the 15-minute sign-in window. TokenCraft also accepts the previous five-minute response. Registration and account linking keep their five-minute limit.
 
@@ -279,10 +283,10 @@ Keep the existing `TOKENCRAFT_CRAFT_IDENTITY_*` settings and the VPC service's r
 | `TOKENCRAFT_CRAFT_IDENTITY_ISSUER` | `https://auth.craft.ing/realms/artcraft`. |
 | `TOKENCRAFT_CRAFT_IDENTITY_SECRET` | Encrypted Worker secret for the `tokencraft` product credential. |
 
-Apply the identity migrations and runtime grants before deploying to a new database. The production deploy credential needs access to bind the Craft Auth VPC service. The release workflow checks the live issuer, client, callback, S256 PKCE and fresh login prompt. Run the same check without account credentials from the repository root.
+Apply the identity migrations and runtime grants before deploying to a new database. The production deploy credential needs access to bind the Craft Auth VPC service. The release workflow checks the live issuer, client, callback, S256 PKCE and browser session reuse. Run the same check without account credentials from the repository root.
 
 ```sh
-PRODUCTION_ORIGIN=https://tokencraft-console.brandon-396.workers.dev \
+PRODUCTION_ORIGIN=https://token.craft.ing \
   node scripts/smoke_craft_auth.mjs --production-start
 ```
 
