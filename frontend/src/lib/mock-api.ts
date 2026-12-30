@@ -1,42 +1,5 @@
-/**
- * Mock API + fixtures. NO real backend — this stands in for the future gateway
- * so the UX can be built and the "seams" evaluated. Everything here is
- * deterministic (no Date.now/Math.random at module load) so the mock renders
- * identically on every reload.
- *
- * Request ledger note (flagged for the architecture docs): the dashboard shows
- * two scopes of history —
- *   • "mine"    — requests the logged-in dashboard user made directly, and
- *   • "account" — EVERYTHING that transited the account, including traffic from
- *                 our customers' own end-users (attributed via `end_user`).
- * The `end_user` field models the customer-of-our-customer identifier that a
- * tenant passes on each API call so usage can be traced back to their users.
- */
-
-import { MODEL_BY_SLUG, type Model, priceLabel } from "./catalog";
-
-/* ── Auth / account (mock "logged in") ── */
-export type User = {
-  id: string;
-  name: string;
-  email: string;
-  org: string;
-  orgId: string;
-  role: "owner" | "admin" | "member";
-  avatarInitials: string;
-  plan: "Pay-as-you-go" | "Scale" | "Enterprise";
-};
-
-export const CURRENT_USER: User = {
-  id: "usr_3QK7ZP2M",
-  name: "Ada Rivera",
-  email: "ada@lumenlabs.io",
-  org: "Lumen Labs",
-  orgId: "org_8FT2A1CX",
-  role: "owner",
-  avatarInitials: "AR",
-  plan: "Scale",
-};
+/** Local examples for the dashboard overview and model playground. */
+import { type Model, priceLabel } from "./catalog";
 
 export type Balance = {
   currency: "USD";
@@ -58,23 +21,6 @@ export const BALANCE: Balance = {
   autoReloadAmount: 250,
   monthToDateSpend: 1_284.42,
 };
-
-/* ── API keys (mock) ── */
-export type ApiKey = {
-  id: string;
-  name: string;
-  prefix: string;
-  last4: string;
-  created: string;
-  lastUsed: string | null;
-  env: "live" | "test";
-};
-
-export const API_KEYS: ApiKey[] = [
-  { id: "key_9GB2", name: "Production", prefix: "sk_live_", last4: "a91f", created: "2026-02-11", lastUsed: "2026-07-19", env: "live" },
-  { id: "key_4LM8", name: "Staging", prefix: "sk_live_", last4: "77c2", created: "2026-04-02", lastUsed: "2026-07-18", env: "live" },
-  { id: "key_1TT0", name: "Local dev", prefix: "sk_test_", last4: "0b3e", created: "2026-06-20", lastUsed: "2026-07-17", env: "test" },
-];
 
 /* ── Request ledger ── */
 export type JobStatus = "succeeded" | "failed" | "running";
@@ -127,11 +73,6 @@ export const REQUESTS: Request[] = [
 /** Distinct end-users seen on the account (for the account-wide view filter). */
 export const END_USERS = Array.from(new Set(REQUESTS.map((r) => r.endUser).filter(Boolean))) as string[];
 
-/* ── Derived summaries ── */
-export function requestModel(r: Request): Model | undefined {
-  return MODEL_BY_SLUG[r.modelSlug];
-}
-
 export type UsagePoint = { day: string; spend: number; requests: number };
 
 /** Deterministic 14-day usage series for the dashboard chart. */
@@ -150,14 +91,6 @@ export const USAGE_14D: UsagePoint[] = [
   { day: "Jul 17", spend: 97.1, requests: 1180 },
   { day: "Jul 18", spend: 120.6, requests: 1410 },
   { day: "Jul 19", spend: 86.4, requests: 990 },
-];
-
-/* ── Invoices (mock, gapless numbering per design docs) ── */
-export type Invoice = { number: string; period: string; amount: number; status: "paid" | "open"; issued: string };
-export const INVOICES: Invoice[] = [
-  { number: "INV-000148", period: "Jun 2026", amount: 2412.88, status: "paid", issued: "2026-07-01" },
-  { number: "INV-000131", period: "May 2026", amount: 1988.4, status: "paid", issued: "2026-06-01" },
-  { number: "INV-000119", period: "Apr 2026", amount: 2140.09, status: "paid", issued: "2026-05-01" },
 ];
 
 /* ── Mock "generate" call used by the Playground ── */
