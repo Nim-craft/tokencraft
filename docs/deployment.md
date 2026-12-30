@@ -290,7 +290,7 @@ For a manual account check, sign in with an approved account and verify the same
 
 An existing Craft ID connection proves ownership through fresh sign-in with the same issuer and subject. For an older native account, use its existing password or configured provider proof and confirm the link. A matching email alone cannot claim a TokenCraft profile. Linking keeps the existing user ID, workspace memberships, and project roles. The original profile keeps its data. Revocation and account-link conflicts fail closed. Existing MCP clients whose grants predate a new link reconnect under that linked account.
 
-For a self-hosted same-origin deployment that signs in directly, set `TOKENCRAFT_ARTCRAFT_ISSUER`, `TOKENCRAFT_ARTCRAFT_CLIENT_ID`, and `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET` and register the same callback with the issuer. The gateway checks signed session references from an issuer that supports the Craft ID session contract.
+For a self-hosted same-origin deployment that signs in directly, set `TOKENCRAFT_ARTCRAFT_ISSUER`, `TOKENCRAFT_ARTCRAFT_CLIENT_ID`, and `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET` and register the same callback with the issuer. The gateway checks signed session references from an issuer that supports the Craft ID session contract. Each sign-in attempt has a separate browser cookie. When upgrading from a version that used a single cookie, allow ten minutes for pending handoffs to finish or have those users restart sign-in. Existing signed-in sessions are unaffected.
 
 ### Import input assets from Storage Craft
 
