@@ -227,6 +227,31 @@ const HOLDS: &str = "SELECT r.id FROM gateway_requests r
           )
       )))";
 
+// The old worker claimed these requests, but the connector recorded that nothing was
+// sent. Queue them again under the same ID. A connector that saved a rejection replays it.
+const REQUEUE_UNSENT: &str = "WITH requeued AS (
+         UPDATE gateway_requests r SET dispatched_at = NULL
+         FROM gateway_provider_runs p, gateway_cell_ownership cell
+         WHERE p.request_id = r.id AND r.adapter = 'connector_queue'
+           AND r.dispatched_at IS NOT NULL AND r.guarded_dispatch_at = r.dispatched_at
+           AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at, r.uncertain_at, r.content_removed_at) = 0
+           AND p.request_payload IS NOT NULL AND p.accepted_at IS NULL AND p.upstream_handle IS NULL
+           AND least(r.created_at, r.dispatch_after) > (SELECT gateway_queue_cutoff(statement_timestamp()))
+           AND EXISTS (
+               SELECT 1 FROM gateway_cell_connector_scans scan
+               JOIN gateway_cell_connector_jobs job USING (epoch, binding_digest)
+               WHERE scan.epoch = cell.epoch AND scan.binding_digest = p.binding_digest
+                 AND scan.completed_at IS NOT NULL AND job.request_id = r.id AND job.state = 'not_sent'
+           ) AND NOT EXISTS (
+               SELECT 1 FROM gateway_cell_connector_jobs job WHERE job.epoch = cell.epoch
+                 AND job.request_id = r.id AND job.binding_digest <> p.binding_digest AND job.state <> 'not_sent'
+           ) AND NOT EXISTS (
+               SELECT 1 FROM gateway_connector_completions c WHERE c.request_id = r.id AND c.received_at IS NOT NULL
+           )
+         RETURNING r.id
+     )
+     UPDATE gateway_provider_runs p SET lease_until = NULL FROM requeued WHERE p.request_id = requeued.id";
+
 pub async fn reconciliation(conn: &mut PgConnection) -> sqlx::Result<Reconciliation> {
     let scans = sqlx::query_as(
         "SELECT binding_name, completed_at IS NOT NULL AS completed, last_error
@@ -293,13 +318,14 @@ pub async fn activate(pool: &PgPool, override_reason: Option<&str>) -> sqlx::Res
          FROM suspended WHERE p.request_id = suspended.id",
     )
     .bind(&held).execute(&mut *tx).await?;
+    let requeued = sqlx::query(REQUEUE_UNSENT).execute(&mut *tx).await?.rows_affected();
     extend_poll_deadlines(&mut tx, recovery_started_at).await?;
     sqlx::query("UPDATE gateway_cell_ownership SET mode = 'active', outage_ended_at = now() WHERE singleton")
         .execute(&mut *tx).await?;
     sqlx::query("UPDATE gateway_cell_outages SET ended_at = now() WHERE ended_at IS NULL")
         .execute(&mut *tx).await?;
     record(&mut tx, cell.epoch, "activated", serde_json::json!({
-        "override_reason": override_reason, "held": held.len(), "orphans": report.orphans.len(),
+        "override_reason": override_reason, "held": held.len(), "requeued": requeued, "orphans": report.orphans.len(),
         "connectors": report.scans,
     })).await?;
     tx.commit().await?;

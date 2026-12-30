@@ -912,7 +912,7 @@ Asynchronous replication can lose acknowledged requests. A retry of a lost reque
 4. Start the recovery API and workers with `TOKENCRAFT_CELL_EPOCH=2`, then move ingress. On Cloudflare, set both cell variables on the Worker. Production releases read them back from the active version. Reads, receipt replays, provider polling, and receipt lookups work. New submissions return `503 admissions_paused`. Sends, workflow steps, webhooks, and cleanup wait.
 5. Run `admin-cli cell reconcile` until every connector is `completed`. The report lists:
    - `polling`: accepted jobs that keep running.
-   - `sendable`: queued jobs that are safe to send. The connector returns the original job if it already has the request ID.
+   - `sendable`: queued jobs that are safe to send. The connector returns the original job if it already has the request ID. Activation also requeues a request the old worker had started when its connector recorded that nothing was sent.
    - `held`: requests that stay awaiting reconciliation. This includes all unfinished chat, work that another connector may own, and work for a connector that was not listed.
    - `orphans`: connector jobs that the recovered database does not know. Review these for lost requests and charges.
 6. Run `admin-cli cell activate`. If a connector cannot be listed, add `--override REASON`. The reason is recorded, and that connector's unfinished work is held.

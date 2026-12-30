@@ -40,6 +40,19 @@ impl Fixture {
         id
     }
 
+    /// Leave the request as an old worker does when it stops after starting a send.
+    async fn claimed(&self, binding: &str, age_minutes: i64) -> String {
+        let id = self.request("connector_queue", binding, age_minutes).await;
+        sqlx::query(
+            "UPDATE gateway_requests SET dispatched_at = now() - interval '35 minutes',
+                 guarded_dispatch_at = now() - interval '35 minutes',
+                 connector_submit_started_at = now() - interval '35 minutes' WHERE id = $1",
+        ).bind(&id).execute(&self.pool).await.unwrap();
+        sqlx::query("UPDATE gateway_provider_runs SET lease_until = now() - interval '34 minutes' WHERE request_id = $1")
+            .bind(&id).execute(&self.pool).await.unwrap();
+        id
+    }
+
     async fn uncertain(&self, id: &str) -> bool {
         sqlx::query_scalar("SELECT uncertain_at IS NOT NULL FROM gateway_requests WHERE id = $1")
             .bind(id).fetch_one(&self.pool).await.unwrap()
@@ -112,6 +125,16 @@ async fn scenario(pool: PgPool) {
     let chat = fixture.request("openai_compatible_chat", CHAT, 40).await;
     let expired = fixture.request("connector_queue", MEDIA, 50).await;
     let polling = fixture.request("connector_queue", MEDIA, 40).await;
+    // The old worker started each of these sends. Only the first is proven unsent and still in time.
+    let refused = fixture.claimed(MEDIA, 40).await;
+    let unresolved = fixture.claimed(MEDIA, 40).await;
+    let unrecorded = fixture.claimed(MEDIA, 40).await;
+    let late = fixture.claimed(MEDIA, 50).await;
+    let called_back = fixture.claimed(MEDIA, 40).await;
+    sqlx::query("INSERT INTO gateway_connector_completions (request_id, received_at) VALUES ($1, now())")
+        .bind(&called_back).execute(&pool).await.unwrap();
+    let refused_elsewhere = fixture.claimed(MEDIA, 40).await;
+    let refused_unlisted = fixture.claimed(OFFLINE, 40).await;
     sqlx::query("UPDATE gateway_requests SET dispatched_at = now() - interval '35 minutes' WHERE id = $1")
         .bind(&polling).execute(&pool).await.unwrap();
     sqlx::query(
@@ -175,9 +198,14 @@ async fn scenario(pool: PgPool) {
     assert_eq!(cells::activate(&pool, None).await.unwrap(), Activation::Incomplete, "no connector has reported");
     assert_eq!(cells::pending_scans(&pool, 2, &bindings).await.unwrap().len(), 3);
     let orphan = GatewayRequestId::generate().to_string();
-    cells::record_jobs(&pool, 2, MEDIA, &[job(&known, "accepted"), job(&orphan, "accepted"), job(&elsewhere, "not_sent")]).await.unwrap();
+    cells::record_jobs(&pool, 2, MEDIA, &[job(&known, "accepted"), job(&orphan, "accepted"), job(&elsewhere, "not_sent"),
+        job(&refused, "not_sent"), job(&unresolved, "unresolved"), job(&late, "not_sent"), job(&called_back, "not_sent"),
+        job(&refused_elsewhere, "not_sent")]).await.unwrap();
+    // An unfinished listing proves nothing, even when it already returned the job.
+    cells::record_jobs(&pool, 2, OFFLINE, &[job(&refused_unlisted, "not_sent")]).await.unwrap();
     // Aliases of one connector list the same jobs. They must not count as another provider.
-    cells::record_jobs(&pool, 2, OTHER, &[job(&known, "accepted"), job(&elsewhere, "unresolved")]).await.unwrap();
+    cells::record_jobs(&pool, 2, OTHER, &[job(&known, "accepted"), job(&elsewhere, "unresolved"),
+        job(&refused, "not_sent"), job(&refused_elsewhere, "accepted")]).await.unwrap();
     for binding in [MEDIA, OTHER] {
         cells::finish_scan(&pool, 2, binding, None).await.unwrap();
     }
@@ -185,14 +213,14 @@ async fn scenario(pool: PgPool) {
     assert_eq!(cells::pending_scans(&pool, 2, &bindings).await.unwrap(), [OFFLINE]);
 
     let report = cells::reconciliation(&mut *pool.acquire().await.unwrap()).await.unwrap();
-    let mut held = vec![elsewhere.clone(), unlisted.clone(), chat.clone()];
+    let mut held = vec![elsewhere.clone(), unlisted.clone(), chat.clone(), refused_elsewhere, refused_unlisted];
     held.sort();
     assert_eq!(report.held, held);
-    assert_eq!((report.polling, report.sendable), (1, 3));
+    assert_eq!((report.polling, report.sendable), (1, 8));
     assert_eq!(report.orphans.iter().map(|job| job.request_id.as_str()).collect::<Vec<_>>(), [&orphan]);
 
     assert_eq!(cells::activate(&pool, None).await.unwrap(), Activation::Incomplete);
-    assert_eq!(cells::activate(&pool, Some("connector retired")).await.unwrap(), Activation::Activated { held: 3 });
+    assert_eq!(cells::activate(&pool, Some("connector retired")).await.unwrap(), Activation::Activated { held: 5 });
     assert_eq!(cells::activate(&pool, None).await.unwrap(), Activation::NotRecovering);
     for id in &held {
         assert!(fixture.uncertain(id).await);
@@ -200,6 +228,9 @@ async fn scenario(pool: PgPool) {
     let reason: String = sqlx::query_scalar("SELECT detail->>'override_reason' FROM gateway_cell_events WHERE action = 'activated'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(reason, "connector retired");
+    let requeued: i32 = sqlx::query_scalar("SELECT (detail->>'requeued')::integer FROM gateway_cell_events WHERE action = 'activated'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(requeued, 1);
 
     // The outage does not count against the queue window, and older work still expires.
     let mut tx = pool.begin().await.unwrap();
@@ -208,12 +239,17 @@ async fn scenario(pool: PgPool) {
     let failed: Vec<String> = sqlx::query_scalar("SELECT id FROM gateway_requests WHERE failed_at IS NOT NULL AND id <> ALL($1)")
         .bind([&legacy, &unconfirmed].map(String::as_str)).fetch_all(&pool).await.unwrap();
     assert_eq!(failed, [expired]);
+    for id in [&unresolved, &unrecorded, &late, &called_back] {
+        assert!(fixture.uncertain(id).await, "a send without proof stays held");
+    }
+    assert!(!fixture.uncertain(&refused).await);
     assert_eq!(fixture.claimable(Some(&old), MEDIA).await, None, "an old epoch never sends");
     let mut claimed = vec![
         fixture.claimable(Some(&new), MEDIA).await.unwrap(), fixture.claimable(Some(&new), MEDIA).await.unwrap(),
+        fixture.claimable(Some(&new), MEDIA).await.unwrap(),
     ];
     claimed.sort();
-    let mut sendable = vec![unsent, known];
+    let mut sendable = vec![unsent, known, refused];
     sendable.sort();
     assert_eq!(claimed, sendable);
     assert_eq!(fixture.claimable(Some(&new), MEDIA).await, None);
@@ -234,8 +270,8 @@ async fn scenario(pool: PgPool) {
     let fourth = CellIdentity { cell_id: "cell-a".into(), epoch: 4 };
     assert_eq!(cells::promote(&pool, &fourth, outage - Duration::minutes(10)).await.unwrap(), Promotion::Promoted);
     assert_eq!(cutoff().await, 77);
-    // Both claimed requests are held, because no connector listed its jobs under this epoch.
-    assert_eq!(cells::activate(&pool, Some("fixture")).await.unwrap(), Activation::Activated { held: 2 });
+    // All three claimed requests are held, because no connector listed its jobs under this epoch.
+    assert_eq!(cells::activate(&pool, Some("fixture")).await.unwrap(), Activation::Activated { held: 3 });
     assert_eq!(cutoff().await, 77);
     // An outage that ended before the window no longer extends it.
     sqlx::query("UPDATE gateway_cell_outages SET started_at = started_at - interval '5 hours', ended_at = ended_at - interval '5 hours'")
