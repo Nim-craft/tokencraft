@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderHostedConfig } from "./production-config.mjs";
 import { gatewayRuntime } from "./gateway-runtime.mjs";
-import { releaseManifest } from "./production-routes.mjs";
+import { consolePage, releaseManifest } from "./production-routes.mjs";
 
 const account = "a".repeat(32);
 const revision = "b".repeat(40);
@@ -28,6 +28,25 @@ test("the release manifest keeps the asset bytes and overrides edge revalidation
   assert.equal(response.headers.get("Cache-Control"), "no-store");
   assert.equal(response.headers.get("Content-Type"), "application/json");
   assert.equal(await response.text(), JSON.stringify(release));
+});
+
+test("old bookmarks redirect to the fixed production origin and retain the path and query", async () => {
+  const env = {
+    CONSOLE_ORIGIN: "https://token.craft.ing",
+    ASSETS: { fetch: () => new Response("console") },
+  };
+  for (const path of ["/", "/dashboard?tab=usage&sort=a%2Bb", "//other.example.test/path"]) {
+    const url = new URL("https://tokencraft-console.brandon-396.workers.dev" + path);
+    for (const method of ["GET", "HEAD"]) {
+      const response = consolePage(new Request(url, { method }), env, url);
+      assert.equal(response.status, 308);
+      assert.equal(response.headers.get("Location"), env.CONSOLE_ORIGIN + path);
+    }
+  }
+  for (const origin of [env.CONSOLE_ORIGIN, staging.TOKENCRAFT_STAGING_CONSOLE_ORIGIN]) {
+    const url = new URL("/dashboard", origin);
+    assert.equal(await consolePage(new Request(url), env, url).text(), "console");
+  }
 });
 
 test("auth staging renders an independent Worker and runs the gateway in hosted staging mode", () => {
@@ -120,8 +139,11 @@ test("production requires Craft Auth and ignores direct issuer settings", () => 
     TOKENCRAFT_ARTCRAFT_ISSUER: "https://old.example.test/realms/legacy",
   }, release);
   assert.equal(config.name, "tokencraft-console");
-  assert.ok(config.assets.run_worker_first.includes("/release.json"));
-  assert.equal(config.vars.CONSOLE_ORIGIN, "https://tokencraft-console.brandon-396.workers.dev");
+  assert.deepEqual(config.routes, [{ pattern: "token.craft.ing", custom_domain: true }]);
+  assert.equal(config.workers_dev, true);
+  assert.ok(config.assets.run_worker_first.includes("/*"));
+  assert.ok(config.assets.run_worker_first.includes("!/assets/*"));
+  assert.equal(config.vars.CONSOLE_ORIGIN, "https://token.craft.ing");
   assert.equal(config.vars.TOKENCRAFT_CLOUDFLARE_PROFILE, undefined);
   assert.equal(config.vars.TOKENCRAFT_ARTCRAFT_CLIENT_ID, undefined);
   assert.equal(config.vars.TOKENCRAFT_ARTCRAFT_ISSUER, undefined);

@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { gatewayRoutes, releaseManifest, releaseManifestRoute } from "./production-routes.mjs";
+import { consolePage, gatewayRoutes, releaseManifest, releaseManifestRoute } from "./production-routes.mjs";
 import { craftAuthHost, forwardCraftAuth, gatewayName, gatewayPort, gatewayRuntime, journalHost, stagesStripeCheckout, walletHost } from "./gateway-runtime.mjs";
 import { bridgeKey, craftRequest, proofHeader } from "./craft-access.mjs";
 import { forwardWalletRead } from "./wallet-outbound.mjs";
@@ -135,7 +135,7 @@ export default {
     if (url.pathname === releaseManifestRoute) return releaseManifest(env.ASSETS, request);
     const isGatewayRoute = gatewayRoutes.some((path) =>
       path.endsWith("*") ? url.pathname.startsWith(path.slice(0, -1)) : url.pathname === path);
-    if (!isGatewayRoute) return env.ASSETS.fetch(request);
+    if (!isGatewayRoute) return consolePage(request, env, url);
 
     const headers = new Headers(request.headers);
     const verifiedIp = headers.get("CF-Connecting-IP");

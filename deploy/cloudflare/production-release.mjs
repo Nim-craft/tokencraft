@@ -10,10 +10,13 @@ const consoleReleaseFiles = new Set([
   "deploy/cloudflare/gateway-runtime.mjs",
   "deploy/cloudflare/gateway-runtime.test.mjs",
   "deploy/cloudflare/production-config.mjs",
+  "deploy/cloudflare/production-config.test.mjs",
   "deploy/cloudflare/production-profile.mjs",
   "deploy/cloudflare/production-profile.test.mjs",
   "deploy/cloudflare/production-release.mjs",
   "deploy/cloudflare/production-release.test.mjs",
+  "deploy/cloudflare/production-routes.mjs",
+  "deploy/cloudflare/production-worker.mjs",
   "scripts/smoke_hosted_console.sh",
   "scripts/test_smoke_hosted_console.py",
 ]);
