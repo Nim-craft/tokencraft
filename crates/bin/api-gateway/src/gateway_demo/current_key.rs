@@ -257,7 +257,7 @@ async fn metadata(state: &AppState, headers: &HeaderMap) -> ApiResult<CurrentKey
                 budget: None,
             })
         }
-        GatewayCaller::Account(Caller::Session(_)) => Err(ApiError::Unauthorized(
+        GatewayCaller::Craft { .. } | GatewayCaller::Account(Caller::Session(_)) => Err(ApiError::Unauthorized(
             "an active API key is required".into(),
         )),
     }
