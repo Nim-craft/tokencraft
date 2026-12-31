@@ -142,9 +142,9 @@ async fn settle(
     job: &db_queries::gateway_craft_wallet::Job,
     settlement: Settlement,
 ) -> anyhow::Result<()> {
-    let (action, expected) = match settlement {
-        Settlement::Capture => ("capture", "captured"),
-        Settlement::Release => ("release", "released"),
+    let action = match settlement {
+        Settlement::Capture => "capture",
+        Settlement::Release => "release",
     };
     let response = wallet
         .request(
@@ -157,13 +157,19 @@ async fn settle(
         .error_for_status()
         .map_err(|_| anyhow::anyhow!("Craft Wallet settlement refused"))?;
     let receipt: Hold = response.json().await?;
+    let exact_amount = receipt.amount_usd_units.as_deref() == Some(job.amount_usd_units.as_str());
+    // The job tracks completion of the capture, not the current wallet balance.
+    // A refund can only follow a capture. A replay returns the latest hold state.
+    let confirmed = match settlement {
+        Settlement::Capture => {
+            exact_amount && matches!(receipt.status.as_str(), "captured" | "refunded")
+        }
+        Settlement::Release => {
+            receipt.status == "released" && (exact_amount || receipt.amount_usd_units.is_none())
+        }
+    };
     ensure!(
-        receipt.operation_id == job.request_id
-            && receipt.status == expected
-            && match receipt.amount_usd_units.as_deref() {
-                Some(amount) => amount == job.amount_usd_units.as_str(),
-                None => matches!(settlement, Settlement::Release),
-            },
+        receipt.operation_id == job.request_id && confirmed,
         "unexpected Craft Wallet settlement receipt"
     );
     Ok(())
